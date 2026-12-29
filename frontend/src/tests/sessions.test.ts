@@ -77,6 +77,23 @@ describe("saved draft API client", () => {
     expect(rows.size).toBe(3);
   });
 
+  it("uses a new key when the browser's workspace changes before the save is repeated", async () => {
+    const sent: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        sent.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+        return json({}, 504);
+      }),
+    );
+    await saveDraftSession(input).catch(() => null);
+    await saveDraftSession(input).catch(() => null);
+    window.localStorage.clear();
+    await saveDraftSession(input).catch(() => null);
+    expect(sent[1]).toBe(sent[0]);
+    expect(sent[2]).not.toBe(sent[0]);
+  });
+
   it("keeps one browser copy when the same draft is saved twice without a server", async () => {
     vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))));
     await saveDraftSession(input);

@@ -365,7 +365,7 @@ export async function getDraftSession(
   }
 }
 
-/** Keys of saves the server has not confirmed, by request body. Saving the same draft again reuses its key. */
+/** Keys of saves the server has not confirmed, by workspace and body. Saving the same draft again reuses its key. */
 const unconfirmedSaves = new Map<string, string>();
 
 export async function saveDraftSession(
@@ -376,18 +376,19 @@ export async function saveDraftSession(
   fallbackReason?: SessionFallbackReason;
 }> {
   const body = JSON.stringify(input);
-  const id = unconfirmedSaves.get(body) ?? generateId();
-  unconfirmedSaves.set(body, id);
+  const request = `${getWorkspaceId()} ${body}`;
+  const id = unconfirmedSaves.get(request) ?? generateId();
+  unconfirmedSaves.set(request, id);
   try {
     const session = await requestJson<DraftSessionDetail>("/api/sessions", {
       method: "POST",
       idempotencyKey: id,
       body,
     });
-    unconfirmedSaves.delete(body);
+    unconfirmedSaves.delete(request);
     return { session, storage: "neon_postgres" };
   } catch (err) {
-    if (err instanceof SessionHttpError && err.status < 500) unconfirmedSaves.delete(body);
+    if (err instanceof SessionHttpError && err.status < 500) unconfirmedSaves.delete(request);
     if (!shouldFallbackToLocal(err)) throw err;
     const title = input.title.trim();
     const patchWindow = input.patchWindow.trim();
