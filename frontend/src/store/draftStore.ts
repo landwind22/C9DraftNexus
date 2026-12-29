@@ -485,19 +485,25 @@ export const useDraftStore = create<DraftStore>((set, get) => ({
   clearError: () => set({ lastError: null }),
 }));
 
+function saveLiveDraft(state: DraftStore, shareWithNewTabs: boolean): void {
+  const { series, opponentId, patchWindow, recoverySnapshot, openedSeries } = state;
+  let opened: StoredLiveDraft["opened"] = null;
+  if (openedSeries && openedSeries === series) opened = "series";
+  else if (openedSeries && openedSeries === recoverySnapshot?.series) opened = "recoverySnapshot";
+  const draft: StoredLiveDraft = { series, opponentId, patchWindow, recoverySnapshot, opened };
+  writeLiveDraft(draft, shareWithNewTabs);
+}
+
+/** Ties the board this tab starts with to the tab, so a reload never shows another tab's draft. */
+saveLiveDraft(useDraftStore.getState(), false);
+
 /**
  * Status updates change the store too, so save only when the draft or its undo copy changes. A new tab
  * starts from the shared copy, so a demo or saved draft that was only opened must not replace it.
  */
 useDraftStore.subscribe((now, before) => {
-  const { series, opponentId, patchWindow, recoverySnapshot, openedSeries } = now;
-  const draftChanged = series !== before.series || recoverySnapshot !== before.recoverySnapshot;
-  if (!draftChanged && patchWindow === before.patchWindow) return;
-  let opened: StoredLiveDraft["opened"] = null;
-  if (openedSeries && openedSeries === series) opened = "series";
-  else if (openedSeries && openedSeries === recoverySnapshot?.series) opened = "recoverySnapshot";
-  writeLiveDraft(
-    { series, opponentId, patchWindow, recoverySnapshot, opened } satisfies StoredLiveDraft,
-    draftChanged && series !== openedSeries && (holdsOwnWork(now) || holdsOwnWork(before)),
-  );
+  const draftChanged = now.series !== before.series || now.recoverySnapshot !== before.recoverySnapshot;
+  if (!draftChanged && now.patchWindow === before.patchWindow) return;
+  const edited = draftChanged && now.series !== now.openedSeries;
+  saveLiveDraft(now, edited && (holdsOwnWork(now) || holdsOwnWork(before)));
 });

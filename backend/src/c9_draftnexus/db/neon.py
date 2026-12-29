@@ -279,6 +279,7 @@ class NeonDraftSessionRepository:
                   series_completed, state_json
                 )
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                ON CONFLICT (id) DO NOTHING
                 RETURNING id, workspace_id, title, opponent_id, patch_window, coach_notes,
                           game_number, team_a_wins, team_b_wins, fearless_lockout_count,
                           series_completed, state_json, created_at, updated_at
@@ -301,7 +302,8 @@ class NeonDraftSessionRepository:
             row = cur.fetchone()
             conn.commit()
         if row is None:
-            raise RuntimeError("Insert returned no row.")
+            # The lock covers this workspace, so only another workspace can have just taken this id.
+            raise IdempotencyConflictError
         return _row_to_detail(row)
 
     def delete_session(self, session_id: str, *, workspace_id: str) -> tuple[DeleteOutcome, str]:

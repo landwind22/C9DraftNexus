@@ -112,7 +112,8 @@ class FakeSessionRepo:
         sid = str(session_id)
         if sid in self._rows:
             owner, existing = self._rows[sid]
-            if owner == workspace_id and existing.title == title and existing.state == state:
+            saved = (owner, existing.title, existing.patchWindow, existing.coachNotes, existing.state)
+            if saved == (workspace_id, title, patch_window, coach_notes, state):
                 return existing
             raise IdempotencyConflictError
         owned = sum(1 for owner, _ in self._rows.values() if owner == workspace_id)
@@ -341,8 +342,9 @@ def test_sessions_crud_workspace_isolation_and_validation() -> None:
         assert first.status_code == second.status_code == 201
         assert first.json() == second.json()
         assert first.json()["id"] == idem["Idempotency-Key"]
-        reused = client.post("/api/sessions", headers=idem, json={**retry_body, "title": "Different"})
-        assert reused.status_code == 422
+        for change in ({"title": "Different"}, {"coachNotes": "Different"}, {"patchWindow": "14.23"}):
+            reused = client.post("/api/sessions", headers=idem, json={**retry_body, **change})
+            assert reused.status_code == 422, change
         bad_key = client.post("/api/sessions", headers={**idem, "Idempotency-Key": "nope"}, json=retry_body)
         assert bad_key.status_code == 400
 

@@ -8,6 +8,7 @@ import { DEMO_SNAPSHOT } from "../api/demoSnapshot.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import type { DraftSessionDetail } from "../api/types.ts";
 import { ErrorBoundary } from "../components/ErrorBoundary.tsx";
+import { clearDraftAndPreferences } from "../store/browserStorage.ts";
 import { useDraftStore } from "../store/draftStore.ts";
 
 const LIVE_DRAFT_KEY = "c9-dn-live-draft";
@@ -227,6 +228,18 @@ describe("live draft survives a page reload", () => {
     expect(currentActions((await reloadStore()).getState().series)).toEqual(["Aurora"]);
   });
 
+  it("keeps an untouched tab on its own board after another tab starts a draft", async () => {
+    await reloadStore();
+    const untouchedTab = { ...window.sessionStorage };
+    window.sessionStorage.clear();
+    const activeTab = (await reloadStore()).getState();
+    activeTab.setOpponent("T1");
+    activeTab.applyAction("Aurora");
+    window.sessionStorage.clear();
+    for (const [key, value] of Object.entries(untouchedTab)) window.sessionStorage.setItem(key, value);
+    expect((await reloadStore()).getState().opponentId).toBe("TL");
+  });
+
   it("keeps the newest draft when a tab with an older copy only changes the patch filter", async () => {
     const olderTab = await reloadStore();
     olderTab.getState().applyAction("Rumble");
@@ -443,5 +456,15 @@ describe("error recovery screen", () => {
     fireEvent.click(screen.getByRole("button", { name: /clear/i }));
     for (const [k, v] of Object.entries(kept)) expect(window.localStorage.getItem(k)).toBe(v);
     for (const k of Object.keys(cleared)) expect(window.localStorage.getItem(k)).toBeNull();
+  });
+
+  it("clears the shared draft when the browser blocks session storage", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    window.localStorage.setItem(LIVE_DRAFT_KEY, "{}");
+    vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    clearDraftAndPreferences();
+    expect(window.localStorage.getItem(LIVE_DRAFT_KEY)).toBeNull();
   });
 });

@@ -24,11 +24,12 @@ export function writeStorage(
 }
 
 function removeStorage(key: string): void {
-  try {
-    window.sessionStorage.removeItem(key);
-    window.localStorage.removeItem(key);
-  } catch (err) {
-    console.warn(`Unable to clear ${key}:`, err);
+  for (const area of ["sessionStorage", "localStorage"] as const) {
+    try {
+      window[area].removeItem(key);
+    } catch (err) {
+      console.warn(`Unable to clear ${key} from ${area}:`, err);
+    }
   }
 }
 
@@ -37,10 +38,8 @@ function removeStorage(key: string): void {
  * overwrite each other. A new tab or a reopened browser starts from the most recently edited draft.
  */
 export function readLiveDraft(): unknown {
-  const own = readStorage(LIVE_DRAFT_STORAGE_KEY, "sessionStorage");
-  const text = own ?? readStorage(LIVE_DRAFT_STORAGE_KEY);
+  const text = readStorage(LIVE_DRAFT_STORAGE_KEY, "sessionStorage") ?? readStorage(LIVE_DRAFT_STORAGE_KEY);
   if (text === null) return null;
-  if (own === null) writeStorage(LIVE_DRAFT_STORAGE_KEY, text, "sessionStorage");
   try {
     return JSON.parse(text);
   } catch (err) {

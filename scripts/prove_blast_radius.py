@@ -421,10 +421,10 @@ cases.forEach((c, i) => {
   const want = c.recs.map(([id, , ...counts]) => [id, ...counts]);
   if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`Case ${i}: ranking or evidence drift`);
   snap.recommendations.forEach((r, k) => {
-    if (Math.abs(r.score - c.recs[k][1]) > 0.02) throw new Error(`Case ${i}: score drift on ${r.championId}`);
+    if (!(Math.abs(r.score - c.recs[k][1]) <= 0.02)) throw new Error(`Case ${i}: score drift on ${r.championId}`);
   });
   const gap = Math.abs(snap.winProb.blueWinProb - c.blueWinProb);
-  if (gap > 0.0002) throw new Error(`Case ${i}: win probability drift of ${gap}`);
+  if (!(gap <= 0.0002)) throw new Error(`Case ${i}: win probability drift of ${gap}`);
 });
 console.log(`COMPARED=${cases.length}`);
 """

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
 import pytest
@@ -27,7 +29,7 @@ def workspace() -> Iterator[str]:
     name = f"pytest-{uuid.uuid4().hex}"
     yield name
     with psycopg.connect(DATABASE_URL) as conn:
-        conn.execute("DELETE FROM draft_sessions WHERE workspace_id = %s", (name,))
+        conn.execute("DELETE FROM draft_sessions WHERE workspace_id LIKE %s", (f"{name}%",))
 
 
 def _save(
@@ -62,6 +64,36 @@ def test_saved_draft_round_trips_and_is_scoped_to_its_workspace(workspace: str) 
         repo.get_session(saved.id, workspace_id="someone-else")
     assert repo.delete_session(saved.id, workspace_id="someone-else")[0] == "not_found"
     assert repo.delete_session(saved.id, workspace_id=workspace)[0] == "deleted"
+
+
+def test_key_used_by_another_workspace_at_the_same_moment_is_a_conflict(workspace: str) -> None:
+    repo = NeonDraftSessionRepository(DATABASE_URL)
+    template = _save(repo, workspace, uuid.uuid4())
+    key = uuid.uuid4()
+    with (
+        psycopg.connect(DATABASE_URL) as other,
+        psycopg.connect(DATABASE_URL, autocommit=True) as monitor,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        other.execute(
+            """
+            INSERT INTO draft_sessions (id, workspace_id, title, opponent_id, patch_window, coach_notes,
+              game_number, team_a_wins, team_b_wins, fearless_lockout_count, series_completed, state_json)
+            SELECT %s, %s, title, opponent_id, patch_window, coach_notes,
+              game_number, team_a_wins, team_b_wins, fearless_lockout_count, series_completed, state_json
+            FROM draft_sessions WHERE id = %s
+            """,
+            (key, f"{workspace}-other", template.id),
+        )
+        save = pool.submit(_save, repo, workspace, key)
+        blocked = "SELECT 1 FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid))"
+        deadline = time.monotonic() + 4
+        while monitor.execute(blocked, (other.info.backend_pid,)).fetchone() is None:
+            assert time.monotonic() < deadline, "The second save never waited for the first."
+            time.sleep(0.02)
+        other.commit()
+        with pytest.raises(IdempotencyConflictError):
+            save.result(timeout=10)
 
 
 def test_retried_save_is_stored_once_even_at_quota(workspace: str) -> None:

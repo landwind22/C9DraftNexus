@@ -89,7 +89,10 @@ async function fetchLive<T>(req: LiveRequest<T>): Promise<ApiEnvelope<T>> {
     if (!contentType.includes("application/json")) {
       throw new NotJsonError(`Expected JSON response, got '${contentType || "unknown"}'`);
     }
-    const data: unknown = await response.json();
+    const data: unknown = await response.json().catch((err: unknown) => {
+      if (err instanceof SyntaxError) throw new MalformedResponseError(`Response from ${req.url} is not valid JSON`);
+      throw err;
+    });
     const fields = data !== null && typeof data === "object" ? (data as Record<string, unknown>) : {};
     const missing = req.requiredFields.find((f) => fields[f] === null || typeof fields[f] !== "object");
     if (missing !== undefined) {

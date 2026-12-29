@@ -94,19 +94,25 @@ describe("API client static fallback handling", () => {
     vi.unstubAllGlobals();
   });
 
-  it("falls back to snapshot mode on 404, 405, and 500 responses", async () => {
-    for (const status of [404, 405, 500]) {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(() => Promise.resolve(new Response("not found", { status }))),
-      );
-      const res = await fetchRecommendations(
-        DEMO_SNAPSHOT.instantDemoState,
-        "CLOUD9",
-        "14.22-14.24",
-      );
+  it.each([404, 405, 500])("falls back to snapshot mode on a %i response", async (status) => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response("not found", { status })));
+    vi.stubGlobal("fetch", fetchMock);
+    const res = await fetchRecommendations(DEMO_SNAPSHOT.instantDemoState, "CLOUD9", "14.22-14.24");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(res.source).toBe("snapshot");
+    expect(res.data.recommendations.length).toBeGreaterThan(0);
+  });
+
+  it.each(["{", "{}"])("keeps using the live API after one unusable JSON reply: %s", async (body) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(new Response(body, { headers: { "content-type": "application/json" } })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    for (const calls of [1, 2]) {
+      const res = await fetchRecommendations(DEMO_SNAPSHOT.instantDemoState, "CLOUD9", "14.22-14.24");
       expect(res.source).toBe("snapshot");
-      expect(res.data.recommendations.length).toBeGreaterThan(0);
+      expect(fetchMock).toHaveBeenCalledTimes(calls);
     }
   });
 
