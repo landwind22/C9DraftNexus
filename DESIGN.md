@@ -61,7 +61,10 @@ Verified mathematically by [designSystem.test.tsx](frontend/src/tests/designSyst
 ## 6. High-Stakes Operational Safety & Recovery
 
 - **2-step Armed Reset**: When draft progress exists, `Reset` arms `"Confirm Reset"` for 4 seconds (auto-disarms or cancels on `Esc`).
-- **1-click Undo Recovery Banner**: Destructive/batch transitions (`Reset`, `Opponent switch`, `Auto-Fill Game`, `Instant Demo`) capture a pre-change `recoverySnapshot` (including `patchWindow`) for instant rollback; mutating the new draft clears the stale banner.
+- **1-click Undo Recovery Banner**: Destructive/batch transitions (`Reset`, `Opponent switch`, `Auto-Fill Game`, `Instant Demo`, `Game N result`) capture a pre-change `recoverySnapshot` (including `patchWindow`) for instant rollback; mutating the new draft clears the stale banner.
+- **Draft Survives Reload**: The series, opponent, and patch are stored on every change, per tab first, so two tabs scouting different opponents stay separate. A stored draft that fails the Fearless invariants is ignored. Demo and share links leave the URL once opened, so a reload restores the coach's progress.
+- **Crash Recovery Keeps Saved Work**: `ErrorBoundary` can clear the current draft and display preferences. It never clears saved drafts or the workspace key.
+- **State Model Skill Next to the Number**: When cross-validation shows no skill over the base rate, the win-probability bar says so in plain words and the coach brief repeats it.
 - **Clipboard & Export Failure Recovery**: Failed brief exports surface an inline `role="alert"` banner with `Retry Export`; unavailable or rejected clipboard writes surface an inline alert directing the user to `Download .md`.
 - **Dynamic Scroll Offset**: `HeaderBar` measures its rendered height via `ResizeObserver` into `--scroll-offset` so sticky wrapped headers never obscure focused elements (WCAG 2.2 SC 2.4.11).
 - **Polite Live Announcements**: `sr-only` `role="status" aria-live="polite" aria-atomic="true"` region announces draft actions, undos, side swaps, batch fills, game completions, and tab switches without interrupting screen readers.
