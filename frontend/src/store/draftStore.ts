@@ -55,11 +55,14 @@ function hasRecoverableState(series: DraftSeriesState): boolean {
   );
 }
 
-type LiveDraft = Pick<DraftStore, "series" | "opponentId" | "patchWindow">;
+type DraftSetup = Pick<DraftStore, "series" | "opponentId" | "patchWindow">;
+type LiveDraft = DraftSetup & Pick<DraftStore, "recoverySnapshot">;
+/** Object identity does not survive storage, so this names which stored draft is `openedSeries`. */
+type StoredLiveDraft = LiveDraft & { opened: "series" | "recoverySnapshot" | null };
 
-function parseLiveDraft(stored: unknown): LiveDraft | null {
+function parseDraftSetup(stored: unknown): DraftSetup | null {
   if (stored === null || typeof stored !== "object") return null;
-  const { series, opponentId, patchWindow } = stored as Record<keyof LiveDraft, unknown>;
+  const { series, opponentId, patchWindow } = stored as Record<keyof DraftSetup, unknown>;
   if (
     !isDraftSeriesStateShape(series) ||
     typeof patchWindow !== "string" ||
@@ -72,6 +75,23 @@ function parseLiveDraft(stored: unknown): LiveDraft | null {
     return null;
   }
   return { series, opponentId: series.teamBId, patchWindow };
+}
+
+function parseRecoverySnapshot(stored: unknown): RecoverySnapshot | null {
+  const setup = parseDraftSetup(stored);
+  const label = setup && (stored as { label?: unknown }).label;
+  return setup && typeof label === "string" ? { ...setup, label } : null;
+}
+
+function parseLiveDraft(stored: unknown): (LiveDraft & Pick<DraftStore, "openedSeries">) | null {
+  const setup = parseDraftSetup(stored);
+  if (!setup) return null;
+  const raw = stored as Partial<Record<keyof StoredLiveDraft, unknown>>;
+  const recoverySnapshot = parseRecoverySnapshot(raw.recoverySnapshot);
+  let openedSeries: DraftSeriesState | null = null;
+  if (raw.opened === "series") openedSeries = setup.series;
+  if (raw.opened === "recoverySnapshot") openedSeries = recoverySnapshot?.series ?? null;
+  return { ...setup, recoverySnapshot, openedSeries };
 }
 
 export interface RecoverySnapshot {
@@ -95,6 +115,8 @@ export interface DraftStore {
   lastLatencyMs: number | null;
   demoBanner: string | null;
   recoverySnapshot: RecoverySnapshot | null;
+  /** The demo or saved draft last opened. While it is still `series`, the coach has not edited it. */
+  openedSeries: DraftSeriesState | null;
   lastAnnouncement: string;
   announcementSeq: number;
 
@@ -118,6 +140,22 @@ export interface DraftStore {
   setTelemetry: (source: DataSourceMode, latencyMs: number) => void;
   announce: (message: string) => void;
   clearError: () => void;
+}
+
+/** Undo has to bring back the coach's own work, so an unedited demo or saved draft never replaces it. */
+function captureForUndo(prev: DraftStore, label: string): RecoverySnapshot | null {
+  const unedited = prev.series === prev.openedSeries;
+  if (!hasRecoverableState(prev.series) || (unedited && prev.recoverySnapshot)) {
+    return prev.recoverySnapshot;
+  }
+  const { series, opponentId, patchWindow } = prev;
+  return { label, series, opponentId, patchWindow };
+}
+
+function holdsOwnWork({ series, recoverySnapshot, openedSeries }: DraftStore): boolean {
+  return [series, recoverySnapshot?.series].some(
+    (draft) => draft && draft !== openedSeries && hasRecoverableState(draft),
+  );
 }
 
 function restoreLiveDraft(): Partial<DraftStore> {
@@ -144,6 +182,7 @@ export const useDraftStore = create<DraftStore>((set, get) => ({
   lastLatencyMs: null,
   demoBanner: null,
   recoverySnapshot: null,
+  openedSeries: null,
   lastAnnouncement: "",
   announcementSeq: 0,
   ...restoreLiveDraft(),
@@ -235,7 +274,6 @@ export const useDraftStore = create<DraftStore>((set, get) => ({
       series: res.value,
       viewedGameIndex: null,
       lastError: null,
-      recoverySnapshot: null,
       lastAnnouncement: `Sides swapped. ${game.blueTeamId} on Blue, ${game.redTeamId} on Red.`,
       announcementSeq: prev.announcementSeq + 1,
     });
@@ -276,22 +314,15 @@ export const useDraftStore = create<DraftStore>((set, get) => ({
 
   loadInstantDemo: () => {
     const prev = get();
-    const capture = hasRecoverableState(prev.series)
-      ? {
-          label: "Instant Demo",
-          series: prev.series,
-          opponentId: prev.opponentId,
-          patchWindow: prev.patchWindow,
-        }
-      : null;
     set({
       activeTitle: "LOL",
       opponentId: "TL",
       patchWindow: "14.22-14.24",
       series: DEMO_SNAPSHOT.instantDemoState,
+      openedSeries: DEMO_SNAPSHOT.instantDemoState,
       viewedGameIndex: null,
       lastError: null,
-      recoverySnapshot: capture,
+      recoverySnapshot: captureForUndo(prev, "Instant Demo"),
       demoBanner: "Instant Demo loaded: Cloud9 1–1 Team Liquid (Game 3, 20 champions Fearless-locked).",
       lastAnnouncement: "Instant Demo loaded: Cloud9 1 to 1 Team Liquid, Game 3 with 20 Fearless lockouts.",
       announcementSeq: prev.announcementSeq + 1,
@@ -335,22 +366,15 @@ export const useDraftStore = create<DraftStore>((set, get) => ({
     const patchNote = hasCatalogPatch
       ? ""
       : ` (patch "${session.patchWindow}" unavailable in catalog; using 14.22-14.24)`;
-    const capture = hasRecoverableState(prev.series)
-      ? {
-          label: "Loaded saved draft",
-          series: prev.series,
-          opponentId: prev.opponentId,
-          patchWindow: prev.patchWindow,
-        }
-      : null;
     set({
       activeTitle: "LOL",
       opponentId: session.state.teamBId,
       patchWindow: resolvedPatch,
       series: session.state,
+      openedSeries: session.state,
       viewedGameIndex: null,
       lastError: null,
-      recoverySnapshot: capture,
+      recoverySnapshot: captureForUndo(prev, "Loaded saved draft"),
       demoBanner: `Loaded saved draft: ${session.title}${patchNote}`,
       lastAnnouncement: `Loaded saved draft ${session.title}, Game ${getCurrentGame(session.state).gameNumber} against ${session.state.teamBId}${patchNote}.`,
       announcementSeq: prev.announcementSeq + 1,
@@ -362,21 +386,13 @@ export const useDraftStore = create<DraftStore>((set, get) => ({
     if (nextOpponent !== undefined && !ALLOWED_LOL_OPPONENTS.has(nextOpponent)) return;
     const prev = get();
     const opp = nextOpponent ?? prev.opponentId;
-    const capture = hasRecoverableState(prev.series)
-      ? {
-          label: "Series reset",
-          series: prev.series,
-          opponentId: prev.opponentId,
-          patchWindow: prev.patchWindow,
-        }
-      : prev.recoverySnapshot;
     set({
       opponentId: opp,
       series: makeFreshSeries(opp),
       viewedGameIndex: null,
       lastError: null,
       demoBanner: null,
-      recoverySnapshot: capture,
+      recoverySnapshot: captureForUndo(prev, "Series reset"),
       lastAnnouncement: `Series reset to Game 1 against ${opp}.`,
       announcementSeq: prev.announcementSeq + 1,
     });
@@ -412,21 +428,13 @@ export const useDraftStore = create<DraftStore>((set, get) => ({
   setOpponent: (opponentId) => {
     const prev = get();
     if (!ALLOWED_LOL_OPPONENTS.has(opponentId) || opponentId === prev.opponentId) return;
-    const capture = hasRecoverableState(prev.series)
-      ? {
-          label: "Opponent switch",
-          series: prev.series,
-          opponentId: prev.opponentId,
-          patchWindow: prev.patchWindow,
-        }
-      : prev.recoverySnapshot;
     set({
       opponentId,
       series: makeFreshSeries(opponentId),
       viewedGameIndex: null,
       lastError: null,
       demoBanner: null,
-      recoverySnapshot: capture,
+      recoverySnapshot: captureForUndo(prev, "Opponent switch"),
       lastAnnouncement: `Switched LoL opponent to ${opponentId}.`,
       announcementSeq: prev.announcementSeq + 1,
     });
@@ -477,13 +485,19 @@ export const useDraftStore = create<DraftStore>((set, get) => ({
   clearError: () => set({ lastError: null }),
 }));
 
-/** Status updates and announcements change the store too. Saving on those would overwrite a newer draft from another tab. */
-useDraftStore.subscribe(({ series, opponentId, patchWindow }, before) => {
-  if (
-    series !== before.series ||
-    opponentId !== before.opponentId ||
-    patchWindow !== before.patchWindow
-  ) {
-    writeLiveDraft({ series, opponentId, patchWindow } satisfies LiveDraft);
-  }
+/**
+ * Status updates change the store too, so save only when the draft or its undo copy changes. A new tab
+ * starts from the shared copy, so only a change to the coach's own work may replace it.
+ */
+useDraftStore.subscribe((now, before) => {
+  const { series, opponentId, patchWindow, recoverySnapshot, openedSeries } = now;
+  const draftChanged = series !== before.series || recoverySnapshot !== before.recoverySnapshot;
+  if (!draftChanged && patchWindow === before.patchWindow) return;
+  let opened: StoredLiveDraft["opened"] = null;
+  if (openedSeries && openedSeries === series) opened = "series";
+  else if (openedSeries && openedSeries === recoverySnapshot?.series) opened = "recoverySnapshot";
+  writeLiveDraft(
+    { series, opponentId, patchWindow, recoverySnapshot, opened } satisfies StoredLiveDraft,
+    draftChanged && (holdsOwnWork(now) || holdsOwnWork(before)),
+  );
 });

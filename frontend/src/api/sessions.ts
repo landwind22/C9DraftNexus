@@ -365,8 +365,8 @@ export async function getDraftSession(
   }
 }
 
-/** A save the server may have stored without us hearing back. Saving the same draft again reuses its key. */
-let unconfirmedSave: { id: string; body: string } | null = null;
+/** Keys of saves the server has not confirmed, by request body. Saving the same draft again reuses its key. */
+const unconfirmedSaves = new Map<string, string>();
 
 export async function saveDraftSession(
   input: SaveDraftSessionInput,
@@ -376,18 +376,18 @@ export async function saveDraftSession(
   fallbackReason?: SessionFallbackReason;
 }> {
   const body = JSON.stringify(input);
-  const id = unconfirmedSave?.body === body ? unconfirmedSave.id : generateId();
-  unconfirmedSave = { id, body };
+  const id = unconfirmedSaves.get(body) ?? generateId();
+  unconfirmedSaves.set(body, id);
   try {
     const session = await requestJson<DraftSessionDetail>("/api/sessions", {
       method: "POST",
       idempotencyKey: id,
       body,
     });
-    unconfirmedSave = null;
+    unconfirmedSaves.delete(body);
     return { session, storage: "neon_postgres" };
   } catch (err) {
-    if (err instanceof SessionHttpError && err.status < 500) unconfirmedSave = null;
+    if (err instanceof SessionHttpError && err.status < 500) unconfirmedSaves.delete(body);
     if (!shouldFallbackToLocal(err)) throw err;
     const title = input.title.trim();
     const patchWindow = input.patchWindow.trim();
@@ -419,7 +419,7 @@ export async function saveDraftSession(
     }
     const game = getCurrentGame(input.state);
     const now = new Date().toISOString();
-    const existing = readLocalSessions();
+    const existing = readLocalSessions().filter((item) => item.id !== id);
     if (existing.length >= MAX_LOCAL_SESSIONS) {
       throw new Error(
         `Local browser draft limit reached (${MAX_LOCAL_SESSIONS} max). Delete an older local draft before saving.`,
@@ -452,7 +452,6 @@ export async function saveDraftSession(
           : "Unable to persist saved draft in browser storage.",
       );
     }
-    unconfirmedSave = null;
     return {
       session: detail,
       storage: "local_browser",

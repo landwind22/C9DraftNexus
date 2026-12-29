@@ -47,6 +47,8 @@ describe("saved draft API client", () => {
   });
 
   it.each([
+    ["no reply", () => Promise.reject(new TypeError("connection reset"))],
+    ["a database outage", () => json({}, 503)],
     ["a reply cut off mid-body", () => new Response('{"id":"', { status: 201, headers: { "content-type": "application/json" } })],
     ["a gateway timeout", () => json({}, 504)],
     ["a server error", () => json({}, 500)],
@@ -64,13 +66,23 @@ describe("saved draft API client", () => {
         return json({ storage: "neon_postgres", sessions: [...rows.values()] });
       }),
     );
-    const first = await saveDraftSession(input).catch(() => null);
-    if (!first) await saveDraftSession(input);
-    expect(rows.size).toBe(1);
-    expect((await listDraftSessions()).sessions).toHaveLength(1);
-
+    const other = { ...input, title: "Another draft" };
+    await saveDraftSession(input).catch(() => null);
+    await saveDraftSession(other);
     await saveDraftSession(input);
     expect(rows.size).toBe(2);
+    expect((await listDraftSessions()).sessions).toHaveLength(2);
+
+    await saveDraftSession(input);
+    expect(rows.size).toBe(3);
+  });
+
+  it("keeps one browser copy when the same draft is saved twice without a server", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))));
+    await saveDraftSession(input);
+    await saveDraftSession(input);
+    await saveDraftSession({ ...input, coachNotes: "Changed" });
+    expect((await listDraftSessions()).sessions).toHaveLength(2);
   });
 
   it.each([

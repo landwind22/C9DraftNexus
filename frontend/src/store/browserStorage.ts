@@ -49,10 +49,10 @@ export function readLiveDraft(): unknown {
   }
 }
 
-export function writeLiveDraft(draft: unknown): void {
+export function writeLiveDraft(draft: unknown, shareWithNewTabs: boolean): void {
   const text = JSON.stringify(draft);
   writeStorage(LIVE_DRAFT_STORAGE_KEY, text, "sessionStorage");
-  writeStorage(LIVE_DRAFT_STORAGE_KEY, text);
+  if (shareWithNewTabs) writeStorage(LIVE_DRAFT_STORAGE_KEY, text);
 }
 
 /** Saved drafts and the workspace key that unlocks them on the server are deliberately kept. */
