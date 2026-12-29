@@ -47,6 +47,33 @@ describe("saved draft API client", () => {
   });
 
   it.each([
+    ["a reply cut off mid-body", () => new Response('{"id":"', { status: 201, headers: { "content-type": "application/json" } })],
+    ["a gateway timeout", () => json({}, 504)],
+    ["a server error", () => json({}, 500)],
+  ])("stores one draft when the first save commits but answers with %s and the coach saves again", async (_name, firstReply) => {
+    const rows = new Map<string, unknown>();
+    let replies = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          const id = new Headers(init.headers).get("Idempotency-Key") ?? "";
+          rows.set(id, { id, title: "Scrim", updatedAt: "2026-12-01" });
+          return (replies += 1) === 1 ? firstReply() : json(rows.get(id), 201);
+        }
+        return json({ storage: "neon_postgres", sessions: [...rows.values()] });
+      }),
+    );
+    const first = await saveDraftSession(input).catch(() => null);
+    if (!first) await saveDraftSession(input);
+    expect(rows.size).toBe(1);
+    expect((await listDraftSessions()).sessions).toHaveLength(1);
+
+    await saveDraftSession(input);
+    expect(rows.size).toBe(2);
+  });
+
+  it.each([
     ["database_unconfigured", "unconfigured"],
     [undefined, "unreachable"],
   ])("explains a 503 with code %s as %s", async (code, reason) => {

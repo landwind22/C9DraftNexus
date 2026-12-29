@@ -12,7 +12,9 @@ An audit of PRs #1 to #8 ran the test suites, compared the TypeScript and Python
 | Reload during a draft | Step 20 went back to step 1 | Draft, opponent, and patch restored |
 | Wrong winner clicked | Could not be undone | Undo banner |
 | Missing scouting API in production | Two 404s per draft step, 327 to 870 ms to the next recommendation | No API calls while drafting |
-| Save committed but response lost | Two copies of the draft | One copy |
+| Save committed but the reply was lost, cut off, or a server error, and the coach saved again | Two copies of the draft | One copy |
+| Browser offline | Recommendations stuck on the previous step, saves never finished | Snapshot recommendations and local saves |
+| Share link failed or was cancelled, then a reload | The linked draft replaced the coach's work | The coach's draft is restored |
 | Clear Preferences on the crash screen | Deleted saved drafts and the workspace key | Keeps both |
 | Startup JavaScript | 297 kB gzipped | 160 kB gzipped |
 

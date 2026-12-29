@@ -294,7 +294,11 @@ async function requestJson<T>(
     if (!contentType.includes("application/json")) {
       throw new NonJsonResponseError();
     }
-    return (await response.json()) as T;
+    try {
+      return (await response.json()) as T;
+    } catch (err) {
+      throw new NetworkSessionError(err instanceof Error ? err.message : "Sessions API reply was cut off.");
+    }
   } finally {
     window.clearTimeout(timer);
   }
@@ -361,6 +365,9 @@ export async function getDraftSession(
   }
 }
 
+/** A save the server may have stored without us hearing back. Saving the same draft again reuses its key. */
+let unconfirmedSave: { id: string; body: string } | null = null;
+
 export async function saveDraftSession(
   input: SaveDraftSessionInput,
 ): Promise<{
@@ -368,15 +375,19 @@ export async function saveDraftSession(
   storage: SessionStorageMode;
   fallbackReason?: SessionFallbackReason;
 }> {
-  const id = generateId();
+  const body = JSON.stringify(input);
+  const id = unconfirmedSave?.body === body ? unconfirmedSave.id : generateId();
+  unconfirmedSave = { id, body };
   try {
     const session = await requestJson<DraftSessionDetail>("/api/sessions", {
       method: "POST",
       idempotencyKey: id,
-      body: JSON.stringify(input),
+      body,
     });
+    unconfirmedSave = null;
     return { session, storage: "neon_postgres" };
   } catch (err) {
+    if (err instanceof SessionHttpError && err.status < 500) unconfirmedSave = null;
     if (!shouldFallbackToLocal(err)) throw err;
     const title = input.title.trim();
     const patchWindow = input.patchWindow.trim();
@@ -441,6 +452,7 @@ export async function saveDraftSession(
           : "Unable to persist saved draft in browser storage.",
       );
     }
+    unconfirmedSave = null;
     return {
       session: detail,
       storage: "local_browser",
