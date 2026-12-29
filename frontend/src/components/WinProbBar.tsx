@@ -1,3 +1,4 @@
+import { winModelLacksSkill } from "../api/demoSnapshot.ts";
 import type { WinProbEstimate } from "../api/types.ts";
 
 interface WinProbBarProps {
@@ -37,9 +38,7 @@ export function WinProbBar({ blueTeamId, redTeamId, winProb, loading }: WinProbB
             n={winProb?.sampleSize ?? 0}
           </span>
           <span className="hidden text-[11px] text-ink-subtle sm:inline">
-            {winProb?.modelSource === "sklearn_logreg_calibrated"
-              ? "Logistic calibrated"
-              : "Empirical-Bayes"}
+            {winProb?.modelSource === "sklearn_logreg" ? "Logistic regression" : "Empirical-Bayes"}
           </span>
         </div>
 
@@ -69,6 +68,14 @@ export function WinProbBar({ blueTeamId, redTeamId, winProb, loading }: WinProbB
           style={{ width: `${redPct}%` }}
         />
       </div>
+
+      {winProb && winModelLacksSkill(winProb) ? (
+        <p className="mt-2 text-[11px] text-warn">
+          Treat as roughly even odds. In cross-validation this model did no better than always
+          guessing the average (Brier {winProb.cvBrierScore?.toFixed(3)} vs{" "}
+          {winProb.baselineBrierScore?.toFixed(3)}, lower is better).
+        </p>
+      ) : null}
     </div>
   );
 }

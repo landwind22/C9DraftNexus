@@ -43,6 +43,7 @@ from c9_draftnexus.models import (
     SimulateResponse,
     TeamMetaModel,
     ValorantScoutingResponse,
+    WinProbEstimate,
 )
 
 router = APIRouter(prefix="/api")
@@ -193,6 +194,7 @@ def health(request: Request) -> dict[str, object]:
         "databaseProvider": repo.provider,
         "mode": "grid_live" if grid_client.is_configured else "demo_aggregates",
         "modelCvBrierScore": recommender.cv_brier_score,
+        "modelBaselineBrierScore": recommender.baseline_brier_score,
     }
 
 
@@ -395,6 +397,16 @@ def draft_simulate(request: Request, body: SimulateRequest) -> SimulateResponse:
     return recommender.simulate_series(engine_state, body.patchWindow, body.iterations, body.seed)
 
 
+def _model_skill_lines(win_prob: WinProbEstimate) -> list[str]:
+    cv, baseline = win_prob.cvBrierScore, win_prob.baselineBrierScore
+    if cv is None or baseline is None or cv < baseline:
+        return []
+    return [
+        f"- Model caution: no measured skill over always guessing the base rate "
+        f"(cross-validated Brier {cv:.3f} vs {baseline:.3f}; lower is better)"
+    ]
+
+
 @router.post("/export/brief", response_model=ExportBriefResponse)
 def export_brief(request: Request, body: ExportBriefRequest) -> ExportBriefResponse:
     store, recommender, _ = _get_services(request)
@@ -421,6 +433,7 @@ def export_brief(request: Request, body: ExportBriefRequest) -> ExportBriefRespo
         f"- Current Game: **Game {game.game_number}** (`{game.blue_team_id}` Blue vs `{game.red_team_id}` Red)",
         f"- Filter Window: `{body.patchWindow}`",
         f"- Live Win Probability: **{game.blue_team_id} {recs.winProb.blueWinProb:.1%}** vs **{game.red_team_id} {recs.winProb.redWinProb:.1%}** (n={recs.winProb.sampleSize})",
+        *_model_skill_lines(recs.winProb),
         f"- Projected Bo5 Win Odds: **{engine_state.team_a_id} {sim.teamASeriesWinProb:.1%}** (E[games]={sim.expectedGames})",
         "",
         "## Fearless Lockout Vault",

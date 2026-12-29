@@ -37,7 +37,7 @@ export const DraftMomentumChart = memo(function DraftMomentumChart({
       {
         step: "S0",
         label: "Start",
-        bluePct: Math.round(estimateBlueWinProbFromPicks([], [], opponentId) * 1000) / 10,
+        bluePct: Math.round(estimateBlueWinProbFromPicks([], [], opponentId, game.gameNumber) * 1000) / 10,
       },
     ];
     for (const action of game.actions) {
@@ -45,7 +45,7 @@ export const DraftMomentumChart = memo(function DraftMomentumChart({
         if (action.side === "BLUE") bluePicks.push(action.championId);
         else redPicks.push(action.championId);
       }
-      const prob = estimateBlueWinProbFromPicks(bluePicks, redPicks, opponentId);
+      const prob = estimateBlueWinProbFromPicks(bluePicks, redPicks, opponentId, game.gameNumber);
       rows.push({
         step: `S${action.stepIndex + 1}`,
         label: `${action.side} ${action.action}: ${CHAMP_NAMES.get(action.championId) ?? action.championId}`,
@@ -53,7 +53,7 @@ export const DraftMomentumChart = memo(function DraftMomentumChart({
       });
     }
     return rows;
-  }, [game.actions, opponentId]);
+  }, [game.actions, game.gameNumber, opponentId]);
 
   const currentPct = points[points.length - 1]?.bluePct ?? 50;
   const startPct = points[0]?.bluePct ?? 50;
