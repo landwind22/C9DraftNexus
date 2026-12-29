@@ -1,6 +1,6 @@
 import { applyDraftAction, createSeries, type DraftSeriesState } from "@c9/draft-engine";
 import { PGlite } from "@electric-sql/pglite";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   PUBLIC_DEMO_WORKSPACE,
   createSessionsApp,
@@ -27,8 +27,15 @@ function makeSampleState(): DraftSeriesState {
   return next.value;
 }
 
+let db: PGlite;
+
+beforeAll(async () => {
+  db = await PGlite.create();
+}, 60_000);
+afterAll(() => db.close());
+
 async function makePostgresRunner(seed: DraftSeriesState) {
-  const db = await PGlite.create();
+  await db.exec("DROP TABLE IF EXISTS draft_sessions");
   const executed: string[] = [];
   const runBatch: SqlBatchRunner = (queries) =>
     db.transaction(async (tx) => {
@@ -49,7 +56,17 @@ async function makePostgresRunner(seed: DraftSeriesState) {
     [DEMO_ID, PUBLIC_DEMO_WORKSPACE, seed.teamBId, JSON.stringify(seed)],
   );
   executed.length = 0;
-  return { db, runBatch, count };
+  return { runBatch, count };
+}
+
+async function fillWorkspace(workspaceId: string, rows: number): Promise<void> {
+  await db.query(
+    `INSERT INTO draft_sessions (id, workspace_id, title, opponent_id, patch_window, game_number,
+       team_a_wins, team_b_wins, fearless_lockout_count, series_completed, state_json)
+     SELECT gen_random_uuid(), $1, 'Filler', 'TL', '14.24', 1, 0, 0, 0, false, '{}'
+     FROM generate_series(1, $2)`,
+    [workspaceId, rows],
+  );
 }
 
 function saveRequest(body: unknown, headers: Record<string, string> = {}): RequestInit {
@@ -63,7 +80,7 @@ function saveRequest(body: unknown, headers: Record<string, string> = {}): Reque
 describe("@c9/sessions-api", () => {
   it("handles health, transactional timeouts/locks, workspace-scoped CRUD, strict validation, integrity checks, and quotas", async () => {
     const state = makeSampleState();
-    const { db, runBatch, count } = await makePostgresRunner(state);
+    const { runBatch, count } = await makePostgresRunner(state);
     const app = createSessionsApp(() => runBatch);
 
     const health = await app.request("/api/sessions/health");
@@ -217,14 +234,9 @@ describe("@c9/sessions-api", () => {
     expect((await app.request(`/api/sessions/${DEMO_ID}`)).status).toBe(500);
     await db.query("UPDATE draft_sessions SET opponent_id = 'TL' WHERE id = $1", [DEMO_ID]);
 
-    for (let i = 0; i < 49; i += 1) {
-      const res = await app.request("/api/sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Workspace-Id": WS_A },
-        body: JSON.stringify({ title: `Batch ${i}`, patchWindow: "14.24", state }),
-      });
-      expect(res.status).toBe(201);
-    }
+    await fillWorkspace(WS_A, 48);
+    const lastSlot = saveRequest({ title: "Slot 50", patchWindow: "14.24", state });
+    expect((await app.request("/api/sessions", lastSlot)).status).toBe(201);
     const overQuota = await app.request("/api/sessions", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Workspace-Id": WS_A },
@@ -257,7 +269,7 @@ describe("@c9/sessions-api", () => {
 
   it("saves once when a client retries with the same Idempotency-Key", async () => {
     const state = makeSampleState();
-    const { db, runBatch } = await makePostgresRunner(state);
+    const { runBatch } = await makePostgresRunner(state);
     const app = createSessionsApp(() => runBatch);
     const key = "7b0c5a52-1f7e-4c55-9d0e-5a4a4c1f0b11";
     const draft = { title: "Retry me", coachNotes: "n", patchWindow: "14.24", state };
@@ -280,9 +292,7 @@ describe("@c9/sessions-api", () => {
     expect((await save(draft, { "Idempotency-Key": "not-a-uuid" })).status).toBe(400);
     expect(await rows()).toHaveLength(1);
 
-    for (let i = 0; i < 49; i += 1) {
-      expect((await app.request("/api/sessions", saveRequest({ ...draft, title: `Fill ${i}` }))).status).toBe(201);
-    }
+    await fillWorkspace(WS_A, 49);
     expect((await save(draft)).status).toBe(201);
   });
 

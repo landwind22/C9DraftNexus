@@ -279,6 +279,7 @@ def prove_vercel_csp_policy() -> str:
         "referrer-policy",
         "permissions-policy",
         "content-security-policy",
+        "cross-origin-opener-policy",
     }
     missing = sorted(required - set(headers_map))
     assert not missing, f"Missing vercel.json security headers: {missing}"
@@ -358,7 +359,7 @@ console.log("CSP_GUARD_HARNESS_OK");
     assert blocked_build.returncode != 0 and "blocked by vercel.json Content-Security-Policy" in combined, (
         f"Expected blocked vite build failure, rc={blocked_build.returncode}, out={combined}"
     )
-    return "PASS: 5 vercel.json /(.*) headers valid, connect-src 'self' enforced, CSP guard executed (blocked + control + opt-out + CLI build)."
+    return "PASS: 6 vercel.json /(.*) headers valid, connect-src 'self' enforced, CSP guard executed (blocked + control + opt-out + CLI build)."
 
 
 def prove_snapshot_matches_live() -> str:

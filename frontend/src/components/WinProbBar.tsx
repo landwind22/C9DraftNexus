@@ -1,4 +1,4 @@
-import { winModelLacksSkill } from "../api/demoSnapshot.ts";
+import { DEMO_SNAPSHOT, winModelLacksSkill } from "../api/demoSnapshot.ts";
 import type { WinProbEstimate } from "../api/types.ts";
 
 interface WinProbBarProps {
@@ -11,6 +11,8 @@ interface WinProbBarProps {
 export function WinProbBar({ blueTeamId, redTeamId, winProb, loading }: WinProbBarProps) {
   const bluePct = winProb ? Math.round(winProb.blueWinProb * 1000) / 10 : 50;
   const redPct = winProb ? Math.round(winProb.redWinProb * 1000) / 10 : 50;
+  // Shown while loading too, so the board below does not move when the estimate arrives.
+  const skill = winProb ?? DEMO_SNAPSHOT.initialRecommendations.winProb;
   const delta = winProb ? Math.round(winProb.deltaFromNeutral * 1000) / 10 : 0;
 
   return (
@@ -69,11 +71,11 @@ export function WinProbBar({ blueTeamId, redTeamId, winProb, loading }: WinProbB
         />
       </div>
 
-      {winProb && winModelLacksSkill(winProb) ? (
+      {winModelLacksSkill(skill) ? (
         <p className="mt-2 text-[11px] text-warn">
           Treat as roughly even odds. In cross-validation this model did no better than always
-          guessing the average (Brier {winProb.cvBrierScore?.toFixed(3)} vs{" "}
-          {winProb.baselineBrierScore?.toFixed(3)}, lower is better).
+          guessing the average (Brier {skill.cvBrierScore?.toFixed(3)} vs{" "}
+          {skill.baselineBrierScore?.toFixed(3)}, lower is better).
         </p>
       ) : null}
     </div>

@@ -2,15 +2,17 @@ import { applyDraftAction, type DraftSeriesState } from "@c9/draft-engine";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App.tsx";
 import { DEMO_SNAPSHOT } from "../api/demoSnapshot.ts";
+import { ErrorBoundary } from "../components/ErrorBoundary.tsx";
+import { useDraftStore } from "../store/draftStore.ts";
 
 const LIVE_DRAFT_KEY = "c9-dn-live-draft";
 
 /** Re-evaluates the store module, which is what a page reload does. */
 async function reloadStore() {
   vi.resetModules();
-  const { useDraftStore } = await import("../store/draftStore.ts");
-  return useDraftStore;
+  return (await import("../store/draftStore.ts")).useDraftStore;
 }
 
 function currentActions(series: DraftSeriesState): string[] {
@@ -113,9 +115,6 @@ describe("live draft survives a page reload", () => {
 
   it("keeps progress made after opening a demo link when the page reloads", async () => {
     window.history.replaceState({}, "", "/?demo=1");
-    vi.resetModules();
-    const { App } = await import("../App.tsx");
-    const { useDraftStore } = await import("../store/draftStore.ts");
     const { unmount } = render(
       <QueryClientProvider client={new QueryClient()}>
         <App />
@@ -133,9 +132,8 @@ describe("live draft survives a page reload", () => {
 });
 
 describe("error recovery screen", () => {
-  it("clears the crashing draft but keeps saved drafts and the workspace key", async () => {
+  it("clears the crashing draft but keeps saved drafts and the workspace key", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const { ErrorBoundary } = await import("../components/ErrorBoundary.tsx");
     const kept = { "c9-dn-saved-sessions": "[1]", "c9-dn-workspace-id": "workspace-alpha-01" };
     const cleared = { "c9-dn-theme": "light", [LIVE_DRAFT_KEY]: "{}" };
     for (const [k, v] of Object.entries({ ...kept, ...cleared })) window.localStorage.setItem(k, v);
