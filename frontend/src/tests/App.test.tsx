@@ -9,6 +9,7 @@ import {
   listDraftSessions,
   saveDraftSession,
 } from "../api/sessions.ts";
+import { retryLiveApi } from "../api/client.ts";
 import { createVetoState } from "../api/valorantVeto.ts";
 import {
   computeSnapshotRecommendations,
@@ -190,6 +191,23 @@ describe("C9 DraftNexus UI", () => {
     );
     expect(screen.getByText(/Cloud9 Anti-Strat Playbook · SEN on Ascent/i)).toBeInTheDocument();
     expect(screen.getByLabelText("Operator sightline heatmap on Ascent")).toBeInTheDocument();
+  });
+
+  it("cancels a recommendation request once the draft has moved on", async () => {
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/draft/recommend") && init?.signal) signals.push(init.signal);
+        return new Promise(() => {});
+      }),
+    );
+    retryLiveApi();
+    renderApp();
+    await waitFor(() => expect(signals).toHaveLength(1));
+    act(() => useDraftStore.getState().applyAction("Rumble"));
+    await waitFor(() => expect(signals).toHaveLength(2));
+    expect(signals.map((s) => s.aborted)).toEqual([true, false]);
   });
 
   it("keys cached recommendations by Fearless lockout identities after Reset", async () => {

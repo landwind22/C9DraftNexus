@@ -1,5 +1,3 @@
-import type { StateStorage } from "zustand/middleware";
-
 export const THEME_STORAGE_KEY = "c9-dn-theme";
 export const DENSITY_STORAGE_KEY = "c9-dn-density";
 export const LIVE_DRAFT_STORAGE_KEY = "c9-dn-live-draft";
@@ -36,16 +34,26 @@ function removeStorage(key: string): void {
 
 /**
  * Reloading a tab restores that tab's own draft, so two tabs scouting different opponents do not
- * overwrite each other. A new tab or a reopened browser starts from the most recent draft.
+ * overwrite each other. A new tab or a reopened browser starts from the most recently edited draft.
  */
-export const liveDraftStorage: StateStorage = {
-  getItem: (key) => readStorage(key, "sessionStorage") ?? readStorage(key),
-  setItem: (key, value) => {
-    writeStorage(key, value, "sessionStorage");
-    writeStorage(key, value);
-  },
-  removeItem: removeStorage,
-};
+export function readLiveDraft(): unknown {
+  const own = readStorage(LIVE_DRAFT_STORAGE_KEY, "sessionStorage");
+  const text = own ?? readStorage(LIVE_DRAFT_STORAGE_KEY);
+  if (text === null) return null;
+  if (own === null) writeStorage(LIVE_DRAFT_STORAGE_KEY, text, "sessionStorage");
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    console.warn("Ignoring an unreadable live draft:", err);
+    return null;
+  }
+}
+
+export function writeLiveDraft(draft: unknown): void {
+  const text = JSON.stringify(draft);
+  writeStorage(LIVE_DRAFT_STORAGE_KEY, text, "sessionStorage");
+  writeStorage(LIVE_DRAFT_STORAGE_KEY, text);
+}
 
 /** Saved drafts and the workspace key that unlocks them on the server are deliberately kept. */
 export function clearDraftAndPreferences(): void {

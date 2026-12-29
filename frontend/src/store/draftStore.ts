@@ -10,11 +10,10 @@ import {
   type DraftSeriesState,
 } from "@c9/draft-engine";
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
 import { DEMO_SNAPSHOT } from "../api/demoSnapshot.ts";
 import { isDraftSeriesStateShape } from "../api/sessions.ts";
 import type { DataSourceMode, DraftSessionDetail, TitleMode } from "../api/types.ts";
-import { LIVE_DRAFT_STORAGE_KEY, liveDraftStorage } from "./browserStorage.ts";
+import { readLiveDraft, writeLiveDraft } from "./browserStorage.ts";
 
 const CHAMP_NAMES = new Map(
   DEMO_SNAPSHOT.championCatalog.map((c) => [c.championId, c.displayName]),
@@ -121,374 +120,370 @@ export interface DraftStore {
   clearError: () => void;
 }
 
-export const useDraftStore = create<DraftStore>()(
-  persist(
-    (set, get) => ({
-      series: makeFreshSeries("TL"),
-      activeTitle: "LOL",
-      opponentId: "TL",
-      valorantOpponentId: "SEN",
-      valorantMap: "Ascent",
-      patchWindow: "14.22-14.24",
-      scoutingSide: "ALL",
+function restoreLiveDraft(): Partial<DraftStore> {
+  const draft = parseLiveDraft(readLiveDraft());
+  if (!draft || !hasRecoverableState(draft.series)) return draft ?? {};
+  const game = getCurrentGame(draft.series);
+  return {
+    ...draft,
+    demoBanner: `Restored your draft in progress: Game ${game.gameNumber} vs ${draft.opponentId}, ${game.actions.length} of 20 actions.`,
+  };
+}
+
+export const useDraftStore = create<DraftStore>((set, get) => ({
+  series: makeFreshSeries("TL"),
+  activeTitle: "LOL",
+  opponentId: "TL",
+  valorantOpponentId: "SEN",
+  valorantMap: "Ascent",
+  patchWindow: "14.22-14.24",
+  scoutingSide: "ALL",
+  viewedGameIndex: null,
+  lastError: null,
+  dataSource: "snapshot",
+  lastLatencyMs: null,
+  demoBanner: null,
+  recoverySnapshot: null,
+  lastAnnouncement: "",
+  announcementSeq: 0,
+  ...restoreLiveDraft(),
+
+  applyAction: (championId) => {
+    const prev = get();
+    if (prev.viewedGameIndex !== null) return;
+    const res = applyDraftAction(prev.series, championId);
+    if (!res.ok) {
+      set({
+        lastError: res.error,
+        lastAnnouncement: `${res.error.code}: ${res.error.message}`,
+        announcementSeq: prev.announcementSeq + 1,
+      });
+      return;
+    }
+    const game = getCurrentGame(res.value);
+    const last = game.actions[game.actions.length - 1];
+    const label = CHAMP_NAMES.get(championId) ?? championId;
+    set({
+      series: res.value,
       viewedGameIndex: null,
       lastError: null,
-      dataSource: "snapshot",
-      lastLatencyMs: null,
       demoBanner: null,
       recoverySnapshot: null,
-      lastAnnouncement: "",
-      announcementSeq: 0,
+      lastAnnouncement: last
+        ? `${last.side} ${last.action} ${label}. Step ${Math.min(game.actions.length + 1, 20)} of 20.`
+        : `Applied ${label}.`,
+      announcementSeq: prev.announcementSeq + 1,
+    });
+  },
 
-      applyAction: (championId) => {
-        const prev = get();
-        if (prev.viewedGameIndex !== null) return;
-        const res = applyDraftAction(prev.series, championId);
-        if (!res.ok) {
-          set({
-            lastError: res.error,
-            lastAnnouncement: `${res.error.code}: ${res.error.message}`,
-            announcementSeq: prev.announcementSeq + 1,
-          });
-          return;
+  applySeriesBatch: (nextSeries, label) => {
+    const prev = get();
+    if (prev.viewedGameIndex !== null) return;
+    const game = getCurrentGame(nextSeries);
+    set({
+      recoverySnapshot: {
+        label,
+        series: prev.series,
+        opponentId: prev.opponentId,
+        patchWindow: prev.patchWindow,
+      },
+      series: nextSeries,
+      lastError: null,
+      demoBanner: null,
+      lastAnnouncement: `${label} applied. Game ${game.gameNumber} now at ${game.actions.length} of 20 actions.`,
+      announcementSeq: prev.announcementSeq + 1,
+    });
+  },
+
+  undo: () => {
+    const prev = get();
+    if (prev.viewedGameIndex !== null) return;
+    const res = undoLastAction(prev.series);
+    if (!res.ok) {
+      set({
+        lastError: res.error,
+        lastAnnouncement: `${res.error.code}: ${res.error.message}`,
+        announcementSeq: prev.announcementSeq + 1,
+      });
+      return;
+    }
+    const game = getCurrentGame(res.value);
+    set({
+      series: res.value,
+      viewedGameIndex: null,
+      lastError: null,
+      recoverySnapshot: null,
+      lastAnnouncement: `Undid last action. Step ${Math.min(game.actions.length + 1, 20)} of 20.`,
+      announcementSeq: prev.announcementSeq + 1,
+    });
+  },
+
+  swapSides: () => {
+    const prev = get();
+    if (prev.viewedGameIndex !== null) return;
+    const res = swapCurrentGameSides(prev.series);
+    if (!res.ok) {
+      set({
+        lastError: res.error,
+        lastAnnouncement: `${res.error.code}: ${res.error.message}`,
+        announcementSeq: prev.announcementSeq + 1,
+      });
+      return;
+    }
+    const game = getCurrentGame(res.value);
+    set({
+      series: res.value,
+      viewedGameIndex: null,
+      lastError: null,
+      recoverySnapshot: null,
+      lastAnnouncement: `Sides swapped. ${game.blueTeamId} on Blue, ${game.redTeamId} on Red.`,
+      announcementSeq: prev.announcementSeq + 1,
+    });
+  },
+
+  completeGame: (winnerTeamId) => {
+    const prev = get();
+    if (prev.viewedGameIndex !== null) return;
+    const res = recordGameResultAndAdvance(prev.series, winnerTeamId);
+    if (!res.ok) {
+      set({
+        lastError: res.error,
+        lastAnnouncement: `${res.error.code}: ${res.error.message}`,
+        announcementSeq: prev.announcementSeq + 1,
+      });
+      return;
+    }
+    const winnerIsTeamB = res.value.winnerTeamId === res.value.teamBId;
+    const winnerScore = winnerIsTeamB ? res.value.teamBWins : res.value.teamAWins;
+    const loserScore = winnerIsTeamB ? res.value.teamAWins : res.value.teamBWins;
+    set({
+      series: res.value,
+      viewedGameIndex: null,
+      lastError: null,
+      demoBanner: null,
+      recoverySnapshot: {
+        label: `Game ${getCurrentGame(prev.series).gameNumber} result`,
+        series: prev.series,
+        opponentId: prev.opponentId,
+        patchWindow: prev.patchWindow,
+      },
+      lastAnnouncement: res.value.completed
+        ? `Series complete. ${res.value.winnerTeamId} won ${winnerScore} to ${loserScore}.`
+        : `${winnerTeamId} won. Advancing to Game ${res.value.currentGameIndex + 1} with ${res.value.fearlessLockouts.length} Fearless lockouts.`,
+      announcementSeq: prev.announcementSeq + 1,
+    });
+  },
+
+  loadInstantDemo: () => {
+    const prev = get();
+    const capture = hasRecoverableState(prev.series)
+      ? {
+          label: "Instant Demo",
+          series: prev.series,
+          opponentId: prev.opponentId,
+          patchWindow: prev.patchWindow,
         }
-        const game = getCurrentGame(res.value);
-        const last = game.actions[game.actions.length - 1];
-        const label = CHAMP_NAMES.get(championId) ?? championId;
-        set({
-          series: res.value,
-          viewedGameIndex: null,
-          lastError: null,
-          demoBanner: null,
-          recoverySnapshot: null,
-          lastAnnouncement: last
-            ? `${last.side} ${last.action} ${label}. Step ${Math.min(game.actions.length + 1, 20)} of 20.`
-            : `Applied ${label}.`,
-          announcementSeq: prev.announcementSeq + 1,
-        });
-      },
+      : null;
+    set({
+      activeTitle: "LOL",
+      opponentId: "TL",
+      patchWindow: "14.22-14.24",
+      series: DEMO_SNAPSHOT.instantDemoState,
+      viewedGameIndex: null,
+      lastError: null,
+      recoverySnapshot: capture,
+      demoBanner: "Instant Demo loaded: Cloud9 1–1 Team Liquid (Game 3, 20 champions Fearless-locked).",
+      lastAnnouncement: "Instant Demo loaded: Cloud9 1 to 1 Team Liquid, Game 3 with 20 Fearless lockouts.",
+      announcementSeq: prev.announcementSeq + 1,
+    });
+  },
 
-      applySeriesBatch: (nextSeries, label) => {
-        const prev = get();
-        if (prev.viewedGameIndex !== null) return;
-        const game = getCurrentGame(nextSeries);
-        set({
-          recoverySnapshot: {
-            label,
-            series: prev.series,
-            opponentId: prev.opponentId,
-            patchWindow: prev.patchWindow,
-          },
-          series: nextSeries,
-          lastError: null,
-          demoBanner: null,
-          lastAnnouncement: `${label} applied. Game ${game.gameNumber} now at ${game.actions.length} of 20 actions.`,
-          announcementSeq: prev.announcementSeq + 1,
-        });
-      },
-
-      undo: () => {
-        const prev = get();
-        if (prev.viewedGameIndex !== null) return;
-        const res = undoLastAction(prev.series);
-        if (!res.ok) {
-          set({
-            lastError: res.error,
-            lastAnnouncement: `${res.error.code}: ${res.error.message}`,
-            announcementSeq: prev.announcementSeq + 1,
-          });
-          return;
+  loadSavedSession: (session) => {
+    const prev = get();
+    const fail = (prefix: string, detail: string): string => {
+      const msg = `Saved draft "${session.title}" ${prefix}: ${detail}`;
+      set({
+        lastAnnouncement: msg,
+        announcementSeq: prev.announcementSeq + 1,
+      });
+      return msg;
+    };
+    if (!isDraftSeriesStateShape(session.state)) {
+      return fail("failed Fearless validation", "malformed state payload.");
+    }
+    if (session.state.teamAId !== "CLOUD9") {
+      return fail("cannot be loaded", `unsupported teamAId "${session.state.teamAId}".`);
+    }
+    if (!ALLOWED_LOL_OPPONENTS.has(session.state.teamBId)) {
+      return fail("cannot be loaded", `unsupported opponent "${session.state.teamBId}".`);
+    }
+    if (session.opponentId !== session.state.teamBId) {
+      return fail(
+        "cannot be loaded",
+        `opponent mismatch ("${session.opponentId}" vs "${session.state.teamBId}").`,
+      );
+    }
+    if (!session.patchWindow.trim()) {
+      return fail("cannot be loaded", "patch window is empty.");
+    }
+    const violations = assertSeriesInvariants(session.state);
+    if (violations.length > 0) {
+      return fail("failed Fearless validation", violations[0] ?? "invariant violation.");
+    }
+    const hasCatalogPatch = ALLOWED_PATCH_WINDOWS.has(session.patchWindow);
+    const resolvedPatch = hasCatalogPatch ? session.patchWindow : "14.22-14.24";
+    const patchNote = hasCatalogPatch
+      ? ""
+      : ` (patch "${session.patchWindow}" unavailable in catalog; using 14.22-14.24)`;
+    const capture = hasRecoverableState(prev.series)
+      ? {
+          label: "Loaded saved draft",
+          series: prev.series,
+          opponentId: prev.opponentId,
+          patchWindow: prev.patchWindow,
         }
-        const game = getCurrentGame(res.value);
-        set({
-          series: res.value,
-          viewedGameIndex: null,
-          lastError: null,
-          recoverySnapshot: null,
-          lastAnnouncement: `Undid last action. Step ${Math.min(game.actions.length + 1, 20)} of 20.`,
-          announcementSeq: prev.announcementSeq + 1,
-        });
-      },
+      : null;
+    set({
+      activeTitle: "LOL",
+      opponentId: session.state.teamBId,
+      patchWindow: resolvedPatch,
+      series: session.state,
+      viewedGameIndex: null,
+      lastError: null,
+      recoverySnapshot: capture,
+      demoBanner: `Loaded saved draft: ${session.title}${patchNote}`,
+      lastAnnouncement: `Loaded saved draft ${session.title}, Game ${getCurrentGame(session.state).gameNumber} against ${session.state.teamBId}${patchNote}.`,
+      announcementSeq: prev.announcementSeq + 1,
+    });
+    return null;
+  },
 
-      swapSides: () => {
-        const prev = get();
-        if (prev.viewedGameIndex !== null) return;
-        const res = swapCurrentGameSides(prev.series);
-        if (!res.ok) {
-          set({
-            lastError: res.error,
-            lastAnnouncement: `${res.error.code}: ${res.error.message}`,
-            announcementSeq: prev.announcementSeq + 1,
-          });
-          return;
+  resetSeries: (nextOpponent) => {
+    if (nextOpponent !== undefined && !ALLOWED_LOL_OPPONENTS.has(nextOpponent)) return;
+    const prev = get();
+    const opp = nextOpponent ?? prev.opponentId;
+    const capture = hasRecoverableState(prev.series)
+      ? {
+          label: "Series reset",
+          series: prev.series,
+          opponentId: prev.opponentId,
+          patchWindow: prev.patchWindow,
         }
-        const game = getCurrentGame(res.value);
-        set({
-          series: res.value,
-          viewedGameIndex: null,
-          lastError: null,
-          recoverySnapshot: null,
-          lastAnnouncement: `Sides swapped. ${game.blueTeamId} on Blue, ${game.redTeamId} on Red.`,
-          announcementSeq: prev.announcementSeq + 1,
-        });
-      },
+      : prev.recoverySnapshot;
+    set({
+      opponentId: opp,
+      series: makeFreshSeries(opp),
+      viewedGameIndex: null,
+      lastError: null,
+      demoBanner: null,
+      recoverySnapshot: capture,
+      lastAnnouncement: `Series reset to Game 1 against ${opp}.`,
+      announcementSeq: prev.announcementSeq + 1,
+    });
+  },
 
-      completeGame: (winnerTeamId) => {
-        const prev = get();
-        if (prev.viewedGameIndex !== null) return;
-        const res = recordGameResultAndAdvance(prev.series, winnerTeamId);
-        if (!res.ok) {
-          set({
-            lastError: res.error,
-            lastAnnouncement: `${res.error.code}: ${res.error.message}`,
-            announcementSeq: prev.announcementSeq + 1,
-          });
-          return;
+  restoreRecoverySnapshot: () => {
+    const prev = get();
+    const snap = prev.recoverySnapshot;
+    if (!snap) return;
+    set({
+      series: snap.series,
+      opponentId: snap.opponentId,
+      patchWindow: snap.patchWindow,
+      viewedGameIndex: null,
+      demoBanner: null,
+      recoverySnapshot: null,
+      lastError: null,
+      lastAnnouncement: `Restored state before ${snap.label}.`,
+      announcementSeq: prev.announcementSeq + 1,
+    });
+  },
+
+  dismissRecoverySnapshot: () => set({ recoverySnapshot: null }),
+
+  setActiveTitle: (activeTitle) =>
+    set((prev) => ({
+      activeTitle,
+      lastError: null,
+      lastAnnouncement: `Switched to ${activeTitle === "LOL" ? "League of Legends" : "VALORANT"} view.`,
+      announcementSeq: prev.announcementSeq + 1,
+    })),
+
+  setOpponent: (opponentId) => {
+    const prev = get();
+    if (!ALLOWED_LOL_OPPONENTS.has(opponentId) || opponentId === prev.opponentId) return;
+    const capture = hasRecoverableState(prev.series)
+      ? {
+          label: "Opponent switch",
+          series: prev.series,
+          opponentId: prev.opponentId,
+          patchWindow: prev.patchWindow,
         }
-        const winnerIsTeamB = res.value.winnerTeamId === res.value.teamBId;
-        const winnerScore = winnerIsTeamB ? res.value.teamBWins : res.value.teamAWins;
-        const loserScore = winnerIsTeamB ? res.value.teamAWins : res.value.teamBWins;
-        set({
-          series: res.value,
-          viewedGameIndex: null,
-          lastError: null,
-          demoBanner: null,
-          recoverySnapshot: {
-            label: `Game ${getCurrentGame(prev.series).gameNumber} result`,
-            series: prev.series,
-            opponentId: prev.opponentId,
-            patchWindow: prev.patchWindow,
-          },
-          lastAnnouncement: res.value.completed
-            ? `Series complete. ${res.value.winnerTeamId} won ${winnerScore} to ${loserScore}.`
-            : `${winnerTeamId} won. Advancing to Game ${res.value.currentGameIndex + 1} with ${res.value.fearlessLockouts.length} Fearless lockouts.`,
-          announcementSeq: prev.announcementSeq + 1,
-        });
-      },
+      : prev.recoverySnapshot;
+    set({
+      opponentId,
+      series: makeFreshSeries(opponentId),
+      viewedGameIndex: null,
+      lastError: null,
+      demoBanner: null,
+      recoverySnapshot: capture,
+      lastAnnouncement: `Switched LoL opponent to ${opponentId}.`,
+      announcementSeq: prev.announcementSeq + 1,
+    });
+  },
 
-      loadInstantDemo: () => {
-        const prev = get();
-        const capture = hasRecoverableState(prev.series)
-          ? {
-              label: "Instant Demo",
-              series: prev.series,
-              opponentId: prev.opponentId,
-              patchWindow: prev.patchWindow,
-            }
-          : null;
-        set({
-          activeTitle: "LOL",
-          opponentId: "TL",
-          patchWindow: "14.22-14.24",
-          series: DEMO_SNAPSHOT.instantDemoState,
-          viewedGameIndex: null,
-          lastError: null,
-          recoverySnapshot: capture,
-          demoBanner: "Instant Demo loaded: Cloud9 1–1 Team Liquid (Game 3, 20 champions Fearless-locked).",
-          lastAnnouncement: "Instant Demo loaded: Cloud9 1 to 1 Team Liquid, Game 3 with 20 Fearless lockouts.",
-          announcementSeq: prev.announcementSeq + 1,
-        });
-      },
-
-      loadSavedSession: (session) => {
-        const prev = get();
-        const fail = (prefix: string, detail: string): string => {
-          const msg = `Saved draft "${session.title}" ${prefix}: ${detail}`;
-          set({
-            lastAnnouncement: msg,
-            announcementSeq: prev.announcementSeq + 1,
-          });
-          return msg;
-        };
-        if (!isDraftSeriesStateShape(session.state)) {
-          return fail("failed Fearless validation", "malformed state payload.");
-        }
-        if (session.state.teamAId !== "CLOUD9") {
-          return fail("cannot be loaded", `unsupported teamAId "${session.state.teamAId}".`);
-        }
-        if (!ALLOWED_LOL_OPPONENTS.has(session.state.teamBId)) {
-          return fail("cannot be loaded", `unsupported opponent "${session.state.teamBId}".`);
-        }
-        if (session.opponentId !== session.state.teamBId) {
-          return fail(
-            "cannot be loaded",
-            `opponent mismatch ("${session.opponentId}" vs "${session.state.teamBId}").`,
-          );
-        }
-        if (!session.patchWindow.trim()) {
-          return fail("cannot be loaded", "patch window is empty.");
-        }
-        const violations = assertSeriesInvariants(session.state);
-        if (violations.length > 0) {
-          return fail("failed Fearless validation", violations[0] ?? "invariant violation.");
-        }
-        const hasCatalogPatch = ALLOWED_PATCH_WINDOWS.has(session.patchWindow);
-        const resolvedPatch = hasCatalogPatch ? session.patchWindow : "14.22-14.24";
-        const patchNote = hasCatalogPatch
-          ? ""
-          : ` (patch "${session.patchWindow}" unavailable in catalog; using 14.22-14.24)`;
-        const capture = hasRecoverableState(prev.series)
-          ? {
-              label: "Loaded saved draft",
-              series: prev.series,
-              opponentId: prev.opponentId,
-              patchWindow: prev.patchWindow,
-            }
-          : null;
-        set({
-          activeTitle: "LOL",
-          opponentId: session.state.teamBId,
-          patchWindow: resolvedPatch,
-          series: session.state,
-          viewedGameIndex: null,
-          lastError: null,
-          recoverySnapshot: capture,
-          demoBanner: `Loaded saved draft: ${session.title}${patchNote}`,
-          lastAnnouncement: `Loaded saved draft ${session.title}, Game ${getCurrentGame(session.state).gameNumber} against ${session.state.teamBId}${patchNote}.`,
-          announcementSeq: prev.announcementSeq + 1,
-        });
-        return null;
-      },
-
-      resetSeries: (nextOpponent) => {
-        if (nextOpponent !== undefined && !ALLOWED_LOL_OPPONENTS.has(nextOpponent)) return;
-        const prev = get();
-        const opp = nextOpponent ?? prev.opponentId;
-        const capture = hasRecoverableState(prev.series)
-          ? {
-              label: "Series reset",
-              series: prev.series,
-              opponentId: prev.opponentId,
-              patchWindow: prev.patchWindow,
-            }
-          : prev.recoverySnapshot;
-        set({
-          opponentId: opp,
-          series: makeFreshSeries(opp),
-          viewedGameIndex: null,
-          lastError: null,
-          demoBanner: null,
-          recoverySnapshot: capture,
-          lastAnnouncement: `Series reset to Game 1 against ${opp}.`,
-          announcementSeq: prev.announcementSeq + 1,
-        });
-      },
-
-      restoreRecoverySnapshot: () => {
-        const prev = get();
-        const snap = prev.recoverySnapshot;
-        if (!snap) return;
-        set({
-          series: snap.series,
-          opponentId: snap.opponentId,
-          patchWindow: snap.patchWindow,
-          viewedGameIndex: null,
-          demoBanner: null,
-          recoverySnapshot: null,
-          lastError: null,
-          lastAnnouncement: `Restored state before ${snap.label}.`,
-          announcementSeq: prev.announcementSeq + 1,
-        });
-      },
-
-      dismissRecoverySnapshot: () => set({ recoverySnapshot: null }),
-
-      setActiveTitle: (activeTitle) =>
-        set((prev) => ({
-          activeTitle,
-          lastError: null,
-          lastAnnouncement: `Switched to ${activeTitle === "LOL" ? "League of Legends" : "VALORANT"} view.`,
-          announcementSeq: prev.announcementSeq + 1,
-        })),
-
-      setOpponent: (opponentId) => {
-        const prev = get();
-        if (!ALLOWED_LOL_OPPONENTS.has(opponentId) || opponentId === prev.opponentId) return;
-        const capture = hasRecoverableState(prev.series)
-          ? {
-              label: "Opponent switch",
-              series: prev.series,
-              opponentId: prev.opponentId,
-              patchWindow: prev.patchWindow,
-            }
-          : prev.recoverySnapshot;
-        set({
-          opponentId,
-          series: makeFreshSeries(opponentId),
-          viewedGameIndex: null,
-          lastError: null,
-          demoBanner: null,
-          recoverySnapshot: capture,
-          lastAnnouncement: `Switched LoL opponent to ${opponentId}.`,
-          announcementSeq: prev.announcementSeq + 1,
-        });
-      },
-
-      setValorantOpponent: (valorantOpponentId) => {
-        if (!ALLOWED_VAL_OPPONENTS.has(valorantOpponentId)) return;
-        set({ valorantOpponentId });
-      },
-      setValorantMap: (valorantMap) => {
-        if (!ALLOWED_VAL_MAPS.has(valorantMap)) return;
-        set({ valorantMap });
-      },
-      setPatchWindow: (patchWindow) => {
-        if (!ALLOWED_PATCH_WINDOWS.has(patchWindow)) return;
-        set({ patchWindow });
-      },
-      setScoutingSide: (scoutingSide) => set({ scoutingSide }),
-      setViewedGameIndex: (index) =>
-        set((prev) => {
-          if (index === null || index === prev.series.currentGameIndex) {
-            return { viewedGameIndex: null };
-          }
-          if (index < 0 || index >= prev.series.games.length) {
-            return {};
-          }
-          return { viewedGameIndex: index };
-        }),
-      setTelemetry: (dataSource, lastLatencyMs) => {
-        const prev = get();
-        const changedMode = prev.dataSource !== dataSource;
-        set({
-          dataSource,
-          lastLatencyMs,
-          ...(changedMode
-            ? {
-                lastAnnouncement:
-                  dataSource === "live"
-                    ? "Connected to Live FastAPI backend."
-                    : "Switched to offline Snapshot Mode.",
-                announcementSeq: prev.announcementSeq + 1,
-              }
-            : {}),
-        });
-      },
-      announce: (lastAnnouncement) =>
-        set((prev) => ({ lastAnnouncement, announcementSeq: prev.announcementSeq + 1 })),
-      clearError: () => set({ lastError: null }),
+  setValorantOpponent: (valorantOpponentId) => {
+    if (!ALLOWED_VAL_OPPONENTS.has(valorantOpponentId)) return;
+    set({ valorantOpponentId });
+  },
+  setValorantMap: (valorantMap) => {
+    if (!ALLOWED_VAL_MAPS.has(valorantMap)) return;
+    set({ valorantMap });
+  },
+  setPatchWindow: (patchWindow) => {
+    if (!ALLOWED_PATCH_WINDOWS.has(patchWindow)) return;
+    set({ patchWindow });
+  },
+  setScoutingSide: (scoutingSide) => set({ scoutingSide }),
+  setViewedGameIndex: (index) =>
+    set((prev) => {
+      if (index === null || index === prev.series.currentGameIndex) {
+        return { viewedGameIndex: null };
+      }
+      if (index < 0 || index >= prev.series.games.length) {
+        return {};
+      }
+      return { viewedGameIndex: index };
     }),
-    {
-      name: LIVE_DRAFT_STORAGE_KEY,
-      version: 1,
-      storage: createJSONStorage(() => liveDraftStorage),
-      partialize: ({ series, opponentId, patchWindow }): LiveDraft => ({
-        series,
-        opponentId,
-        patchWindow,
-      }),
-      merge: (stored, current) => {
-        const draft = parseLiveDraft(stored);
-        if (!draft) return current;
-        const game = getCurrentGame(draft.series);
-        return {
-          ...current,
-          ...draft,
-          demoBanner: hasRecoverableState(draft.series)
-            ? `Restored your draft in progress: Game ${game.gameNumber} vs ${draft.opponentId}, ${game.actions.length} of 20 actions.`
-            : null,
-        };
-      },
-    },
-  ),
-);
+  setTelemetry: (dataSource, lastLatencyMs) => {
+    const prev = get();
+    const changedMode = prev.dataSource !== dataSource;
+    set({
+      dataSource,
+      lastLatencyMs,
+      ...(changedMode
+        ? {
+            lastAnnouncement:
+              dataSource === "live"
+                ? "Connected to Live FastAPI backend."
+                : "Switched to offline Snapshot Mode.",
+            announcementSeq: prev.announcementSeq + 1,
+          }
+        : {}),
+    });
+  },
+  announce: (lastAnnouncement) =>
+    set((prev) => ({ lastAnnouncement, announcementSeq: prev.announcementSeq + 1 })),
+  clearError: () => set({ lastError: null }),
+}));
+
+/** Status updates and announcements change the store too. Saving on those would overwrite a newer draft from another tab. */
+useDraftStore.subscribe(({ series, opponentId, patchWindow }, before) => {
+  if (
+    series !== before.series ||
+    opponentId !== before.opponentId ||
+    patchWindow !== before.patchWindow
+  ) {
+    writeLiveDraft({ series, opponentId, patchWindow } satisfies LiveDraft);
+  }
+});

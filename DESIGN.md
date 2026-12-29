@@ -62,7 +62,8 @@ Verified mathematically by [designSystem.test.tsx](frontend/src/tests/designSyst
 
 - **2-step Armed Reset**: When draft progress exists, `Reset` arms `"Confirm Reset"` for 4 seconds (auto-disarms or cancels on `Esc`).
 - **1-click Undo Recovery Banner**: Destructive/batch transitions (`Reset`, `Opponent switch`, `Auto-Fill Game`, `Instant Demo`, `Game N result`) capture a pre-change `recoverySnapshot` (including `patchWindow`) for instant rollback; mutating the new draft clears the stale banner.
-- **Draft Survives Reload**: The series, opponent, and patch are stored on every change, per tab first, so two tabs scouting different opponents stay separate. A stored draft that fails the Fearless invariants is ignored. Demo and share links leave the URL once opened, so a reload restores the coach's progress.
+- **Draft Survives Reload**: The series, opponent, and patch are stored whenever they change, per tab first, so two tabs scouting different opponents stay separate. A new tab starts from the most recently edited draft. A stored draft that fails the Fearless invariants is ignored. Demo and share links leave the URL as soon as the draft on screen changes, so a reload restores the coach's progress.
+- **Works Offline**: Requests run even when the browser reports no connection, so recommendations fall back to the snapshot and saves go to browser storage.
 - **Crash Recovery Keeps Saved Work**: `ErrorBoundary` can clear the current draft and display preferences. It never clears saved drafts or the workspace key.
 - **State Model Skill Next to the Number**: When cross-validation shows no skill over the base rate, the win-probability bar says so in plain words and the coach brief repeats it.
 - **Clipboard & Export Failure Recovery**: Failed brief exports surface an inline `role="alert"` banner with `Retry Export`; unavailable or rejected clipboard writes surface an inline alert directing the user to `Download .md`.

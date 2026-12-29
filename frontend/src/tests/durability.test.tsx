@@ -1,9 +1,10 @@
 import { applyDraftAction, type DraftSeriesState } from "@c9/draft-engine";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App.tsx";
 import { DEMO_SNAPSHOT } from "../api/demoSnapshot.ts";
+import { createQueryClient } from "../api/queryClient.ts";
 import { ErrorBoundary } from "../components/ErrorBoundary.tsx";
 import { useDraftStore } from "../store/draftStore.ts";
 
@@ -13,6 +14,38 @@ const LIVE_DRAFT_KEY = "c9-dn-live-draft";
 async function reloadStore() {
   vi.resetModules();
   return (await import("../store/draftStore.ts")).useDraftStore;
+}
+
+function renderApp() {
+  return render(
+    <QueryClientProvider client={createQueryClient()}>
+      <App />
+    </QueryClientProvider>,
+  );
+}
+
+const LINKED_ID = "00000000-0000-4000-8000-00000000c901";
+
+function linkedDraftResponse(): Response {
+  const state = DEMO_SNAPSHOT.instantDemoState;
+  const now = "2026-12-01T00:00:00.000Z";
+  const session = {
+    id: LINKED_ID,
+    title: "Linked draft",
+    opponentId: "TL",
+    patchWindow: "14.24",
+    coachNotes: "",
+    gameNumber: 3,
+    teamAWins: 1,
+    teamBWins: 1,
+    fearlessLockoutCount: 20,
+    seriesCompleted: false,
+    readOnly: true,
+    createdAt: now,
+    updatedAt: now,
+    state,
+  };
+  return new Response(JSON.stringify(session), { headers: { "content-type": "application/json" } });
 }
 
 function currentActions(series: DraftSeriesState): string[] {
@@ -54,14 +87,14 @@ describe("live draft survives a page reload", () => {
       () => {
         const demo = DEMO_SNAPSHOT.instantDemoState;
         const series = { ...demo, fearlessLockouts: demo.fearlessLockouts.slice(1) };
-        return JSON.stringify({ state: { series, opponentId: "TL", patchWindow: "14.24" }, version: 1 });
+        return JSON.stringify({ series, opponentId: "TL", patchWindow: "14.24" });
       },
     ],
     [
       "an opponent that is no longer in the catalog",
       () => {
         const text = JSON.stringify(DEMO_SNAPSHOT.instantDemoState).replaceAll('"TL"', '"GONE"');
-        return `{"state":{"series":${text},"opponentId":"GONE","patchWindow":"14.24"},"version":1}`;
+        return `{"series":${text},"opponentId":"GONE","patchWindow":"14.24"}`;
       },
     ],
   ])("ignores %s in storage and starts a playable draft", async (_name, stored) => {
@@ -82,6 +115,40 @@ describe("live draft survives a page reload", () => {
     otherTab.getState().applyAction("Aurora");
 
     window.sessionStorage.setItem(LIVE_DRAFT_KEY, thisTab ?? "");
+    expect(currentActions((await reloadStore()).getState().series)).toEqual(["Rumble"]);
+  });
+
+  it.each(["restored an older draft", "never drafted"])(
+    "keeps the newest draft for a new tab when an idle tab that %s only updates its status",
+    async (idleTab) => {
+      if (idleTab === "restored an older draft") {
+        (await reloadStore()).getState().applyAction("Rumble");
+        window.sessionStorage.clear();
+      }
+      const idle = await reloadStore();
+      window.sessionStorage.clear();
+      const active = await reloadStore();
+      active.getState().resetSeries("T1");
+      active.getState().applyAction("Aurora");
+
+      window.sessionStorage.clear();
+      idle.getState().setTelemetry("live", 12);
+      idle.getState().setActiveTitle("VALORANT");
+
+      window.sessionStorage.clear();
+      expect(currentActions((await reloadStore()).getState().series)).toEqual(["Aurora"]);
+    },
+  );
+
+  it("keeps a restored draft in its tab after another tab moves on", async () => {
+    (await reloadStore()).getState().applyAction("Rumble");
+    window.sessionStorage.clear();
+    await reloadStore();
+    const restoredTab = window.sessionStorage.getItem(LIVE_DRAFT_KEY);
+    window.sessionStorage.clear();
+    (await reloadStore()).getState().applyAction("Aurora");
+
+    window.sessionStorage.setItem(LIVE_DRAFT_KEY, restoredTab ?? "");
     expect(currentActions((await reloadStore()).getState().series)).toEqual(["Rumble"]);
   });
 
@@ -113,21 +180,84 @@ describe("live draft survives a page reload", () => {
     expect(currentActions(store.getState().series)).toHaveLength(20);
   });
 
-  it("keeps progress made after opening a demo link when the page reloads", async () => {
-    window.history.replaceState({}, "", "/?demo=1");
-    const { unmount } = render(
-      <QueryClientProvider client={new QueryClient()}>
-        <App />
-      </QueryClientProvider>,
-    );
-    expect(screen.getByText(/Step 3 \/ 20/)).toBeInTheDocument();
-    act(() => useDraftStore.getState().applyAction("Garen"));
-    unmount();
+  describe("opened from a link", () => {
+    beforeEach(() => act(() => useDraftStore.getState().resetSeries("TL")));
 
-    expect(window.location.search).toBe("");
-    expect((await reloadStore()).getState().series.games[2]?.actions).toHaveLength(
-      useDraftStore.getState().series.games[2]?.actions.length ?? -1,
+    const draftedAfterReload = async () => {
+      expect(window.location.search).toBe("");
+      return currentActions((await reloadStore()).getState().series);
+    };
+
+    it("keeps progress made after a demo link", async () => {
+      window.history.replaceState({}, "", "/?demo=1");
+      const { unmount } = renderApp();
+      expect(screen.getByText(/Step 3 \/ 20/)).toBeInTheDocument();
+      act(() => useDraftStore.getState().applyAction("Gnar"));
+      unmount();
+      expect(await draftedAfterReload()).toEqual(["Sylas", "Lucian", "Gnar"]);
+    });
+
+    it("keeps a draft started while the linked draft was still loading", async () => {
+      let respond = (_res: Response) => {};
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) =>
+          url.includes(LINKED_ID)
+            ? new Promise<Response>((resolve) => {
+                respond = resolve;
+              })
+            : Promise.reject(new Error("offline")),
+        ),
+      );
+      window.history.replaceState({}, "", `/?session=${LINKED_ID}`);
+      const { unmount } = renderApp();
+      act(() => useDraftStore.getState().applyAction("Rumble"));
+      await act(async () => respond(linkedDraftResponse()));
+      expect(await screen.findByText(/Load cancelled/)).toBeInTheDocument();
+      unmount();
+      expect(await draftedAfterReload()).toEqual(["Rumble"]);
+    });
+
+    it("retries a link that failed to load, until the coach starts drafting", async () => {
+      window.history.replaceState({}, "", `/?session=${LINKED_ID}`);
+      const { unmount } = renderApp();
+      expect(await screen.findByText(/was not found/)).toBeInTheDocument();
+      expect(window.location.search).toContain(LINKED_ID);
+      act(() => useDraftStore.getState().applyAction("Rumble"));
+      unmount();
+      expect(await draftedAfterReload()).toEqual(["Rumble"]);
+    });
+  });
+
+  it("announces a restored draft to screen readers", async () => {
+    act(() => useDraftStore.setState({ demoBanner: "Restored your draft in progress: Game 1 vs TL." }));
+    renderApp();
+    await waitFor(() =>
+      expect(screen.getAllByRole("status").map((el) => el.textContent).join()).toContain("Restored your draft"),
     );
+  });
+});
+
+describe("browser without a network connection", () => {
+  afterEach(() => act(() => onlineManager.setOnline(true)));
+
+  it("still updates recommendations and saves drafts in the browser", async () => {
+    window.localStorage.clear();
+    window.history.replaceState({}, "", "/");
+    vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))));
+    act(() => {
+      useDraftStore.getState().resetSeries("TL");
+      onlineManager.setOnline(false);
+    });
+    renderApp();
+    const recs = screen.getByRole("region", { name: /Evidence-first recommendations/i });
+    await waitFor(() => expect(recs).toHaveTextContent("BLUE · G1"));
+    act(() => useDraftStore.getState().applyAction("Rumble"));
+    await waitFor(() => expect(recs).toHaveTextContent("RED · G1"));
+
+    fireEvent.change(screen.getByRole("textbox", { name: /title/i }), { target: { value: "Offline prep" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Draft" }));
+    await waitFor(() => expect(window.localStorage.getItem("c9-dn-saved-sessions")).toContain("Offline prep"));
   });
 });
 
