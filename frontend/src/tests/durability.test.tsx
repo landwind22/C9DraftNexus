@@ -173,7 +173,7 @@ describe("live draft survives a page reload", () => {
     ["the demo and then a reset", (s: Store) => { s.loadInstantDemo(); s.resetSeries(); }],
     ["a reset and then the demo", (s: Store) => { s.resetSeries(); s.loadInstantDemo(); }],
     ["an opponent switch and then a saved draft", (s: Store) => { s.setOpponent("GENG"); s.loadSavedSession(linkedDraft()); }],
-  ])("can still undo %s after a reload, in this tab and in a new one", async (_name, replaceDraft) => {
+  ])("can still get the coach's draft back after %s and a reload, in this tab and in a new one", async (_name, replaceDraft) => {
     const before = await reloadStore();
     before.getState().setOpponent("T1");
     before.getState().applyAction("Rumble");
@@ -190,6 +190,17 @@ describe("live draft survives a page reload", () => {
       expect(after.getState().opponentId).toBe("T1");
       expect(currentActions(after.getState().series)).toEqual(["Rumble"]);
     }
+  });
+
+  it.each([
+    ["the demo", (s: Store) => s.loadInstantDemo()],
+    ["a saved draft", (s: Store) => { s.loadSavedSession(linkedDraft()); }],
+  ])("starts a new tab from the coach's draft after another tab only opened %s", async (_name, open) => {
+    (await reloadStore()).getState().applyAction("Aurora");
+    window.sessionStorage.clear();
+    open((await reloadStore()).getState());
+    window.sessionStorage.clear();
+    expect(currentActions((await reloadStore()).getState().series)).toEqual(["Aurora"]);
   });
 
   it("still undoes to the coach's draft when a demo is opened, reloaded, and then reset", async () => {

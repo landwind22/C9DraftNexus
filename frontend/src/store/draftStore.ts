@@ -487,7 +487,7 @@ export const useDraftStore = create<DraftStore>((set, get) => ({
 
 /**
  * Status updates change the store too, so save only when the draft or its undo copy changes. A new tab
- * starts from the shared copy, so only a change to the coach's own work may replace it.
+ * starts from the shared copy, so a demo or saved draft that was only opened must not replace it.
  */
 useDraftStore.subscribe((now, before) => {
   const { series, opponentId, patchWindow, recoverySnapshot, openedSeries } = now;
@@ -498,6 +498,6 @@ useDraftStore.subscribe((now, before) => {
   else if (openedSeries && openedSeries === recoverySnapshot?.series) opened = "recoverySnapshot";
   writeLiveDraft(
     { series, opponentId, patchWindow, recoverySnapshot, opened } satisfies StoredLiveDraft,
-    draftChanged && (holdsOwnWork(now) || holdsOwnWork(before)),
+    draftChanged && series !== openedSeries && (holdsOwnWork(now) || holdsOwnWork(before)),
   );
 });
