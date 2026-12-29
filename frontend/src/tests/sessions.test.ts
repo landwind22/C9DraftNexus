@@ -1,0 +1,61 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEMO_SNAPSHOT } from "../api/demoSnapshot.ts";
+import { getWorkspaceId, listDraftSessions, saveDraftSession } from "../api/sessions.ts";
+
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const input = {
+  title: "Scrim",
+  coachNotes: "",
+  patchWindow: "14.24",
+  state: DEMO_SNAPSHOT.instantDemoState,
+};
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+describe("saved draft API client", () => {
+  beforeEach(() => window.localStorage.clear());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("shows one draft when a save reached the server but its response was lost", async () => {
+    let committedId = "";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          committedId = new Headers(init.headers).get("Idempotency-Key") ?? "";
+          throw new TypeError("connection reset");
+        }
+        const { state: _state, ...summary } = saved.session;
+        return json({ storage: "neon_postgres", sessions: [{ ...summary, id: committedId }] });
+      }),
+    );
+    const saved = await saveDraftSession(input);
+    expect(saved.storage).toBe("local_browser");
+    expect(committedId).toMatch(UUID_V4);
+
+    const listed = await listDraftSessions();
+    expect(listed.sessions).toHaveLength(1);
+    expect(listed.sessions[0]).toMatchObject({ id: committedId, source: "neon_postgres" });
+
+    vi.stubGlobal("fetch", vi.fn(async () => json({ storage: "neon_postgres", sessions: [] })));
+    expect((await listDraftSessions()).sessions).toEqual([]);
+  });
+
+  it.each([
+    ["database_unconfigured", "unconfigured"],
+    [undefined, "unreachable"],
+  ])("explains a 503 with code %s as %s", async (code, reason) => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ detail: { message: "down", code } }, 503)));
+    expect(await listDraftSessions()).toMatchObject({ storage: "local_browser", fallbackReason: reason });
+  });
+
+  it("creates an unguessable workspace key where crypto.randomUUID is unavailable", () => {
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    expect(getWorkspaceId()).toMatch(UUID_V4);
+  });
+});

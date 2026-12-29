@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { exportCoachBrief } from "./api/client.ts";
+import { exportCoachBrief, retryLiveApi } from "./api/client.ts";
 import { computeSnapshotRecommendations, DEMO_SNAPSHOT } from "./api/demoSnapshot.ts";
 import {
   deleteDraftSession,
@@ -441,6 +441,7 @@ export function App() {
   }, [draft.valorantOpponentId]);
 
   const handleRetryLiveApi = useCallback(() => {
+    retryLiveApi();
     void queryClient.invalidateQueries();
     useDraftStore.getState().announce("Retrying live API connection.");
   }, [queryClient]);

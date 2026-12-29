@@ -1,10 +1,95 @@
 import { applyDraftAction, createSeries, type DraftResult } from "@c9/draft-engine";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchRecommendations } from "../api/client.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fetchRecommendations, fetchSimulation, retryLiveApi } from "../api/client.ts";
 import { isApiBaseAllowedByCsp, resolveApiBase } from "../api/config.ts";
 import { computeSnapshotRecommendations, DEMO_SNAPSHOT } from "../api/demoSnapshot.ts";
 
+describe("live API availability", () => {
+  const demo = DEMO_SNAPSHOT.instantDemoState;
+  const recommend = (signal?: AbortSignal) =>
+    fetchRecommendations(demo, "CLOUD9", "14.22-14.24", 6, signal);
+  const stubFetch = (impl: () => Promise<Response>) => {
+    const mock = vi.fn(impl);
+    vi.stubGlobal("fetch", mock);
+    return mock;
+  };
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    retryLiveApi();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["404", () => json({}, 404)],
+    ["an HTML page", () => new Response("<html></html>", { headers: { "content-type": "text/html" } })],
+  ])("stops calling an API that is not deployed (%s) until the user retries", async (_name, respond) => {
+    const fetchMock = stubFetch(async () => respond());
+    expect((await recommend()).source).toBe("snapshot");
+    vi.advanceTimersByTime(3_600_000);
+    expect((await recommend()).source).toBe("snapshot");
+    expect((await fetchSimulation(demo, "14.22-14.24")).source).toBe("snapshot");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    retryLiveApi();
+    await recommend();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("probes again 30 seconds after an outage and returns to live data", async () => {
+    let down = true;
+    const live = computeSnapshotRecommendations(demo, "CLOUD9", "14.22-14.24", 6);
+    const fetchMock = stubFetch(async () => {
+      if (down) throw new TypeError("network down");
+      return json(live);
+    });
+    await recommend();
+    await recommend();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    down = false;
+    vi.advanceTimersByTime(30_000);
+    expect((await recommend()).source).toBe("live");
+  });
+
+  it("keeps other endpoints live when one of them returns 500", async () => {
+    const fetchMock = stubFetch(async () => json({}, 500));
+    expect((await recommend()).source).toBe("snapshot");
+    await fetchSimulation(demo, "14.22-14.24");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the snapshot when a live response is missing fields the UI reads", async () => {
+    stubFetch(async () => json({ recommendations: null }));
+    const res = await recommend();
+    expect(res.source).toBe("snapshot");
+    expect(res.data.recommendations.length).toBeGreaterThan(0);
+  });
+
+  it("treats a superseded request as cancelled, not as an outage", async () => {
+    const fetchMock = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const superseded = new AbortController();
+    const pending = recommend(superseded.signal);
+    superseded.abort();
+    await expect(pending).rejects.toThrow("aborted");
+
+    void recommend(new AbortController().signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("API client static fallback handling", () => {
+  beforeEach(retryLiveApi);
   afterEach(() => {
     vi.unstubAllGlobals();
   });

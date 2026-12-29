@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import uuid
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -12,7 +13,9 @@ from c9_draftnexus.analytics.store import AnalyticsStore
 from c9_draftnexus.catalog import PATCH_WINDOWS, TEAMS, VALORANT_MAPS
 from c9_draftnexus.db.neon import (
     PUBLIC_DEMO_WORKSPACE,
+    UUID_RE,
     DraftSessionRepository,
+    IdempotencyConflictError,
     SessionIntegrityError,
     WorkspaceQuotaError,
 )
@@ -48,8 +51,8 @@ from c9_draftnexus.models import (
 
 router = APIRouter(prefix="/api")
 logger = logging.getLogger(__name__)
-WORKSPACE_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
-DIGITS_RE = re.compile(r"^\d+$")
+WORKSPACE_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
+DIGITS_RE = re.compile(r"[0-9]+")
 MAX_BODY_BYTES = 131_072
 ALLOWED_LOL_OPPONENTS = frozenset(
     str(t["teamId"])
@@ -119,7 +122,7 @@ def _require_configured_repo(request: Request) -> DraftSessionRepository:
     if not repo.is_configured:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"message": "Neon PostgreSQL is not configured."},
+            detail={"code": "database_unconfigured", "message": "Neon PostgreSQL is not configured."},
         )
     return repo
 
@@ -129,7 +132,7 @@ def _resolve_read_workspace(request: Request) -> str:
     if raw is None or not raw.strip():
         return PUBLIC_DEMO_WORKSPACE
     cleaned = raw.strip()
-    if not WORKSPACE_RE.match(cleaned):
+    if not WORKSPACE_RE.fullmatch(cleaned):
         raise HTTPException(status_code=400, detail={"message": "Invalid X-Workspace-Id header."})
     return cleaned
 
@@ -137,7 +140,7 @@ def _resolve_read_workspace(request: Request) -> str:
 def _resolve_write_workspace(request: Request) -> str:
     raw = request.headers.get("X-Workspace-Id")
     cleaned = raw.strip() if raw is not None else ""
-    if not WORKSPACE_RE.match(cleaned) or cleaned == PUBLIC_DEMO_WORKSPACE:
+    if not WORKSPACE_RE.fullmatch(cleaned) or cleaned == PUBLIC_DEMO_WORKSPACE:
         raise HTTPException(
             status_code=400,
             detail={"message": "Valid X-Workspace-Id header is required."},
@@ -145,10 +148,22 @@ def _resolve_write_workspace(request: Request) -> str:
     return cleaned
 
 
+def _resolve_session_id(request: Request) -> uuid.UUID:
+    key = request.headers.get("Idempotency-Key")
+    if key is None:
+        return uuid.uuid4()
+    if not UUID_RE.fullmatch(key):
+        raise HTTPException(
+            status_code=400,
+            detail={"message": "Idempotency-Key must be a lowercase UUID."},
+        )
+    return uuid.UUID(key)
+
+
 def _parse_limit_param(limit: str | None) -> int:
     if limit is None:
         return 25
-    if not DIGITS_RE.match(limit):
+    if not DIGITS_RE.fullmatch(limit):
         raise HTTPException(
             status_code=400,
             detail={"message": "limit must be an integer between 1 and 50."},
@@ -250,6 +265,7 @@ def get_session(request: Request, session_id: str) -> DraftSessionDetail:
 def create_session(request: Request, body: SaveDraftSessionRequest) -> DraftSessionDetail:
     repo = _require_configured_repo(request)
     workspace_id = _resolve_write_workspace(request)
+    session_id = _resolve_session_id(request)
     engine_state = state_from_dict(body.state.model_dump())
     if engine_state.team_a_id != "CLOUD9":
         raise HTTPException(
@@ -275,6 +291,7 @@ def create_session(request: Request, body: SaveDraftSessionRequest) -> DraftSess
     game = get_current_game(engine_state)
     try:
         return repo.create_session(
+            session_id=session_id,
             workspace_id=workspace_id,
             title=body.title,
             opponent_id=engine_state.team_b_id,
@@ -287,6 +304,11 @@ def create_session(request: Request, body: SaveDraftSessionRequest) -> DraftSess
             series_completed=engine_state.completed,
             state=body.state,
         )
+    except IdempotencyConflictError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": "Idempotency-Key was already used for a different draft."},
+        ) from exc
     except WorkspaceQuotaError as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
