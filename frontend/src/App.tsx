@@ -77,6 +77,14 @@ function downloadTextFile(filename: string, content: string, mime: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Once a linked draft is open, a reload must restore the user's progress instead of the link. */
+function dropDraftLinkFromUrl() {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("demo");
+  url.searchParams.delete("session");
+  window.history.replaceState(window.history.state, "", url);
+}
+
 function LiveAnnouncer() {
   const announcement = useDraftStore((s) => s.lastAnnouncement);
   const seq = useDraftStore((s) => s.announcementSeq);
@@ -190,6 +198,8 @@ export function App() {
         const loadErr = useDraftStore.getState().loadSavedSession(res.session);
         if (loadErr) {
           setSessionError(loadErr);
+        } else {
+          dropDraftLinkFromUrl();
         }
       } catch (err) {
         if (seq !== loadSeqRef.current || isCancelled?.()) return;
@@ -216,6 +226,7 @@ export function App() {
       }
     } else if (params.get("demo") === "1") {
       useDraftStore.getState().loadInstantDemo();
+      dropDraftLinkFromUrl();
     } else if (params.get("title")?.toLowerCase() === "valorant") {
       useDraftStore.getState().setActiveTitle("VALORANT");
     }
