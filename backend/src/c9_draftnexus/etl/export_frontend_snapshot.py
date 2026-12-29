@@ -97,7 +97,8 @@ def export_snapshot(aggregates_dir: Path, output_path: Path) -> None:
             "opponentComfortGames": opp_comfort_counts,
             "opponentComfortWinRates": opp_comfort_wr,
             "winModel": {
-                **win_model,
+                # The last digits of the fit depend on the CPU, so round to keep the export reproducible.
+                **{name: round(value, 8) for name, value in win_model.items()},
                 "cvBrierScore": recommender.cv_brier_score,
                 "baselineBrierScore": recommender.baseline_brier_score,
             },
